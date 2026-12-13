@@ -46,7 +46,10 @@
   main.drag { cursor: grabbing; }
   #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #stage canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-  #water { image-rendering: pixelated; }
+  #water, #catchHL { image-rendering: pixelated; }
+  #legend .lg { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+  #legend .sw { width: 18px; height: 4px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(3,20,45,.5); }
+  #selInfo { background: #fff8db; border: 1px solid #f3e3a0; border-radius: 6px; padding: 6px 8px; font-size: 12px; margin-top: 8px; color: #5c4b00; }
   #tip { position: absolute; pointer-events: none; background: rgba(20,24,30,.88); color: #fff; font-size: 12px; padding: 6px 8px; border-radius: 6px; white-space: nowrap; display: none; font-variant-numeric: tabular-nums; }
   #legend { position: absolute; right: 14px; bottom: 14px; background: rgba(255,255,255,.94); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
   #legend canvas { display: block; width: 180px; height: 10px; border-radius: 2px; margin: 4px 0 2px; }
@@ -128,6 +131,17 @@
   </section>
 
   <section>
+    <h2>Caminhos da água</h2>
+    <div class="row"><label for="flowChk">Mostrar caminhos até as poças</label><input type="checkbox" id="flowChk" checked></div>
+    <div class="row"><label for="flowAnimChk">Animar o sentido do fluxo</label><input type="checkbox" id="flowAnimChk" checked></div>
+    <div class="row">
+      <label for="flowDet" title="Menos detalhe mostra só os caminhos principais; mais detalhe mostra também os pequenos filetes">Detalhe da rede</label>
+      <input type="range" id="flowDet" min="0" max="100" value="50" style="width:120px">
+    </div>
+    <div id="selInfo">Clique numa poça (ou em qualquer ponto do mapa) para ver de onde vem a água dela.</div>
+  </section>
+
+  <section>
     <h2>Resultado</h2>
     <dl class="stats">
       <dt>Volume aplicado</dt><dd id="sApplied">—</dd>
@@ -183,6 +197,8 @@
   <div id="stage">
     <canvas id="bg"></canvas>
     <canvas id="water"></canvas>
+    <canvas id="catchHL"></canvas>
+    <canvas id="flow"></canvas>
   </div>
   <div id="tip"></div>
   <div id="zoombtns">
@@ -194,6 +210,9 @@
     Lâmina d'água
     <canvas id="legendRamp" width="180" height="10"></canvas>
     <div class="ticks"><span>0</span><span id="legMid"></span><span id="legMax"></span></div>
+    <div class="lg"><span class="sw" style="background:#8be3ff"></span>Caminho da água</div>
+    <div class="lg"><span class="sw" style="background:#ff9a3c"></span>Transbordamento (poça cheia)</div>
+    <div class="lg"><span class="sw" style="background:#ffd614"></span>Área que escoa para a poça selecionada</div>
   </div>
   <div id="overlay">
     <div class="box" id="overlayBox">Carregando…</div>

@@ -214,6 +214,25 @@ def priority_flood(z, valid, h, w):
     return filled, parent, order
 
 
+def d8_receivers(filled, valid, parent, h, w):
+    """Vizinho de maior declividade com cota preenchida estritamente menor; senão, o pai na árvore de inundação.
+    Acíclico: passos D8 baixam a cota, passos pelo pai respeitam a ordem de processamento."""
+    f = np.where(valid, filled, np.inf).reshape(h, w)
+    fp = np.pad(f, 1, constant_values=np.inf)
+    best = np.zeros((h, w))
+    rec = parent.reshape(h, w).copy()
+    rr, cc = np.indices((h, w))
+    for dr, dc in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
+        nb = fp[1 + dr:1 + dr + h, 1 + dc:1 + dc + w]
+        slope = (f - nb) / (math.sqrt(2) if dr and dc else 1.0)
+        better = np.isfinite(nb) & (slope > best)
+        best = np.where(better, slope, best)
+        rec = np.where(better, (rr + dr) * w + (cc + dc), rec)
+    rec = rec.ravel()
+    rec[~valid] = -1
+    return rec
+
+
 def pointer_jump(g: np.ndarray) -> np.ndarray:
     for _ in range(80):
         nxt = g[g]
@@ -264,9 +283,12 @@ def analyse_surface(z2d: np.ndarray, res: float, args, name: str):
         nb = len(old_ids)
         log(f"{name}: {nb} bacias mantidas (min_depth={args.min_depth} m, min_volume={args.min_volume} m³, min_area={args.min_area} m²)")
 
-        # --- primeira bacia encontrada seguindo a árvore de inundação (a água "desce" pai a pai)
+        # --- direção de escoamento: descida mais íngreme na superfície preenchida;
+        #     em áreas planas (inclusive depressões preenchidas) segue a árvore de inundação.
+        rec = d8_receivers(filled, valid, parent, h, w)
+        # --- primeira bacia encontrada seguindo o escoamento
         idx = np.arange(h * w, dtype=np.int64)
-        g = np.where((lab > 0) | (parent < 0), idx, parent)
+        g = np.where((lab > 0) | (rec < 0), idx, rec)
         g = pointer_jump(g)
         catch_lab = lab[g]
         catch_lab[~valid] = 0

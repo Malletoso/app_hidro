@@ -20,6 +20,11 @@ const state = {
   bg: 'ortho',
   result: null,
   view: { x: 0, y: 0, s: 1 },
+  flowShow: true,
+  flowAnim: true,
+  flowDetail: 50,
+  flowPhase: 0,
+  sel: 0,
 };
 
 /* ---------------------------------------------------------------- PNG 16-bit */
@@ -101,7 +106,8 @@ async function loadLayer(key) {
   return registerLayer(key, meta, H.w, H.h, z, L.data);
 }
 
-function registerLayer(key, meta, W, Hh, z, labData) {
+function registerLayer(key, meta, W, Hh, z, labData, flow) {
+  if (!flow) flow = Hydro.flowFor(z, labData, W, Hh, Math.sqrt(meta.cell_area_m2));
   const n = W * Hh;
   const L = { data: labData };
   const basins = meta.basins;
@@ -118,7 +124,7 @@ function registerLayer(key, meta, W, Hh, z, labData) {
   const byId = new Array(nb + 1);
   for (const b of basins) byId[b.id] = b;
   const topo = basins.slice().sort((a, b) => a.topo - b.topo); // montante -> jusante
-  const lyr = { key, meta, W, H: Hh, z, lab: L.data, basins, byId, topo, start, pix, hill: null };
+  const lyr = { key, meta, W, H: Hh, z, lab: L.data, basins, byId, topo, start, pix, hill: null, flow };
   state.layers[key] = lyr;
   return lyr;
 }
@@ -148,17 +154,18 @@ function simulate(lyr, mm, C, withLevels = true) {
   const inflow = new Float64Array(nb + 1);
   const stored = new Float64Array(nb + 1);
   const level = withLevels ? new Float64Array(nb + 1).fill(NaN) : null;
+  const overflow = new Float64Array(nb + 1);
   let lost = depth * lyr.meta.outside_catchment_m2, totStored = 0, full = 0, wet = 0;
   for (const b of lyr.topo) {
     const vin = inflow[b.id] + depth * b.catchment_m2;
     const s = Math.min(vin, b.capacity_m3);
     stored[b.id] = s; totStored += s;
     const over = vin - s;
-    if (over > 1e-9) { full++; if (b.downstream > 0) inflow[b.downstream] += over; else lost += over; }
+    if (over > 1e-9) { full++; overflow[b.id] = over; if (b.downstream > 0) inflow[b.downstream] += over; else lost += over; }
     if (s > 0) wet++;
     if (withLevels && s > 0) { const zl = levelFromVolume(b.curve, s); if (zl !== null) level[b.id] = zl; }
   }
-  return { mm, applied: depth * lyr.meta.valid_area_m2, stored, level, totStored, lost, full, wet };
+  return { mm, applied: depth * lyr.meta.valid_area_m2, stored, level, overflow, totStored, lost, full, wet };
 }
 
 function mmToFill(lyr, C) {
@@ -294,6 +301,8 @@ function update() {
   if (!lyr) return;
   state.result = simulate(lyr, state.mm, state.C);
   paint();
+  buildFlowDynamic(lyr);
+  drawFlow();
   const r = state.result, cap = lyr.meta.total_capacity_m3;
   const v = currentLoadValue();
   $('loadVal').textContent = state.unit === 'mm' ? fmt(v, v < 10 ? 1 : 0) : fmt(v, 0);
@@ -338,6 +347,8 @@ async function setLayer(key) {
   try {
     const lyr = await loadLayer(key);
     state.active = key;
+    state.sel = 0;
+    drawCatch();
     for (const b of document.querySelectorAll('#layerSeg button')) b.classList.toggle('on', b.dataset.layer === key);
     const stage = $('stage');
     stage.style.width = lyr.W + 'px';
@@ -392,7 +403,10 @@ function initNav() {
     drag = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
     main.setPointerCapture(e.pointerId); main.classList.add('drag');
   });
-  main.addEventListener('pointerup', () => { drag = null; main.classList.remove('drag'); });
+  main.addEventListener('pointerup', (e) => {
+    if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) selectAt(e);
+    drag = null; main.classList.remove('drag');
+  });
   main.addEventListener('pointermove', (e) => {
     if (drag) {
       state.view.x = drag.vx + e.clientX - drag.x;
@@ -425,11 +439,169 @@ function showTip(e) {
     html += `<br>Bacia #${bid} — lâmina aqui: <b>${dd > 0 ? fmtDepth(dd) : 'seco'}</b>`;
     html += `<br>Volume ${fmtVol(st)} de ${fmtVol(b.capacity_m3)} (${fmt((100 * st) / b.capacity_m3, 0)}%)`;
     html += `<br>Contribuição ${fmtArea(b.catchment_m2)} · extravasa → ${b.downstream ? '#' + b.downstream : 'fora da área'}`;
+    if (state.result.overflow[bid] > 0) html += `<br><span style="color:#ffb36b">Transbordando ${fmtVol(state.result.overflow[bid])}</span>`;
+  } else {
+    const dest = lyr.flow.catchLab[i];
+    html += `<br>A água daqui escoa para ${dest ? '<b>bacia #' + dest + '</b>' : '<b>fora da área</b>'}`;
+    html += `<br>Área drenando por este ponto: ${fmtArea(lyr.flow.acc[i])}`;
   }
   tip.innerHTML = html;
   tip.style.display = 'block';
   const tx = Math.min(mx + 14, r.width - tip.offsetWidth - 6), ty = Math.min(my + 14, r.height - tip.offsetHeight - 6);
   tip.style.left = tx + 'px'; tip.style.top = ty + 'px';
+}
+
+/* ---------------------------------------------------------------- caminhos da água */
+const FLOW_CORE = '#8be3ff', FLOW_EDGE = 'rgba(3,20,45,0.6)', SPILL_CORE = '#ff9a3c';
+let net = null;   // rede estática (depende da camada e do limiar)
+let dyn = null;   // trechos que dependem da chuva (dentro das poças, transbordamentos)
+
+const flowK = (lyr) => Math.max(1, Math.min(4, Math.floor(4096 / Math.max(lyr.W, lyr.H))));
+function flowThreshold(lyr) {
+  const tMin = 2, tMax = Math.max(20, 0.05 * lyr.meta.valid_area_m2);
+  return tMax * Math.pow(tMin / tMax, state.flowDetail / 100);
+}
+const cx = (i, W) => (i % W) + 0.5, cy = (i, W) => Math.floor(i / W) + 0.5;
+
+function buildNetwork(lyr) {
+  const T = flowThreshold(lyr);
+  if (net && net.lyr === lyr && net.T === T) return net;
+  const { rec, acc } = lyr.flow, lab = lyr.lab, W = lyr.W, n = W * lyr.H;
+  const isCh = new Uint8Array(n), up = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (!lab[i] && acc[i] >= T) isCh[i] = 1;
+  for (let i = 0; i < n; i++) if (isCh[i]) { const r = rec[i]; if (r >= 0 && isCh[r] && up[r] < 2) up[r]++; }
+  const NB = 7, paths = Array.from({ length: NB }, () => new Path2D()), ends = new Set();
+  for (let s = 0; s < n; s++) {
+    if (!isCh[s] || up[s] === 1) continue; // começa em nascentes (0) e confluências (2)
+    let c = s, last = s;
+    const p = new Path2D();
+    p.moveTo(cx(s, W), cy(s, W));
+    for (;;) {
+      const r = rec[c];
+      if (r < 0) break;
+      p.lineTo(cx(r, W), cy(r, W));
+      if (lab[r] > 0) { ends.add(r); break; }
+      if (!isCh[r] || up[r] >= 2) break;
+      c = last = r;
+    }
+    const k = Math.min(NB - 1, Math.floor(Math.log2(acc[last] / T + 1)));
+    paths[k].addPath(p);
+  }
+  net = { lyr, T, paths, ends: [...ends] };
+  return net;
+}
+
+/* desce pela maior declividade do terreno dentro da bacia até encontrar a lâmina d'água (ou o fundo) */
+function descendInto(lyr, start, path) {
+  const { z, lab, W, H } = lyr, b = lab[start], lvl = state.result.level[b];
+  let c = start;
+  path.moveTo(cx(c, W), cy(c, W));
+  for (let s = 0; s < 4000; s++) {
+    if (lvl === lvl && z[c] < lvl) break;
+    const r = Math.floor(c / W), col = c - r * W;
+    let best = 0, nb = -1;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const rr = r + dr, cc = col + dc;
+      if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+      const j = rr * W + cc;
+      if (lab[j] !== b) continue;
+      const sl = (z[c] - z[j]) / (dr && dc ? Math.SQRT2 : 1);
+      if (sl > best) { best = sl; nb = j; }
+    }
+    if (nb < 0) break;
+    path.lineTo(cx(nb, W), cy(nb, W));
+    c = nb;
+  }
+}
+
+function buildFlowDynamic(lyr) {
+  if (!state.flowShow) { dyn = null; return; }
+  const nw = buildNetwork(lyr), W = lyr.W;
+  const inner = new Path2D();
+  for (const e of nw.ends) descendInto(lyr, e, inner);
+  const spills = [];
+  for (const b of lyr.basins) {
+    const over = state.result.overflow[b.id], sp = lyr.flow.spill[b.id];
+    if (!(over > 0) || !sp) continue;
+    const p = new Path2D();
+    p.moveTo(cx(sp[0], W), cy(sp[0], W));
+    for (let k = 1; k < sp.length; k++) p.lineTo(cx(sp[k], W), cy(sp[k], W));
+    const endCell = sp[sp.length - 1];
+    if (lyr.lab[endCell] > 0) descendInto(lyr, endCell, p);
+    spills.push({ p, w: 0.7 + 0.45 * Math.log10(1 + over) });
+  }
+  dyn = { inner, spills };
+}
+
+function drawFlow() {
+  const cv = $('flow'), lyr = state.layers[state.active];
+  if (!lyr || !state.flowShow || !dyn) { if (cv.width !== 1) { cv.width = 1; cv.height = 1; } return; }
+  const k = flowK(lyr);
+  if (cv.width !== lyr.W * k || cv.height !== lyr.H * k) { cv.width = lyr.W * k; cv.height = lyr.H * k; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const nw = net;
+  const widthOf = (b) => 0.5 + 0.35 * b;
+  const dash = state.flowAnim ? [1.4, 1.1] : [];
+  const stroke = (p, w, core) => {
+    ctx.setLineDash([]); ctx.strokeStyle = FLOW_EDGE; ctx.lineWidth = w + 0.45; ctx.stroke(p);
+    ctx.setLineDash(dash); ctx.lineDashOffset = -state.flowPhase; ctx.strokeStyle = core; ctx.lineWidth = w; ctx.stroke(p);
+  };
+  nw.paths.forEach((p, b) => stroke(p, widthOf(b), FLOW_CORE));
+  stroke(dyn.inner, 0.45, FLOW_CORE);
+  for (const s of dyn.spills) stroke(s.p, s.w, SPILL_CORE);
+}
+
+function flowLoop(t) {
+  if (state.flowShow && state.flowAnim && dyn) {
+    state.flowPhase = ((t / 1000) * 2.2) % 2.5;
+    drawFlow();
+  }
+  requestAnimationFrame(flowLoop);
+}
+
+/* destaque da área de contribuição da bacia selecionada */
+function drawCatch() {
+  const cv = $('catchHL'), lyr = state.layers[state.active];
+  if (!lyr || !state.sel) { cv.width = 1; cv.height = 1; return; }
+  cv.width = lyr.W; cv.height = lyr.H;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(lyr.W, lyr.H), d32 = new Uint32Array(img.data.buffer);
+  const cl = lyr.flow.catchLab, lab = lyr.lab, b = state.sel;
+  const fillC = (90 << 24) | (20 << 16) | (214 << 8) | 255, edgeC = (230 << 24) | (0 << 16) | (190 << 8) | 255;
+  const W = lyr.W, H = lyr.H;
+  for (let i = 0; i < cl.length; i++) {
+    if (cl[i] !== b && lab[i] !== b) continue;
+    const r = (i / W) | 0, c = i - r * W;
+    const inC = (j) => cl[j] === b || lab[j] === b;
+    const edge = r === 0 || c === 0 || r === H - 1 || c === W - 1 || !inC(i - 1) || !inC(i + 1) || !inC(i - W) || !inC(i + W);
+    d32[i] = edge ? edgeC : fillC;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function selectAt(e) {
+  const lyr = state.layers[state.active];
+  if (!lyr) return;
+  const r = $('main').getBoundingClientRect();
+  const col = Math.floor((e.clientX - r.left - state.view.x) / state.view.s);
+  const row = Math.floor((e.clientY - r.top - state.view.y) / state.view.s);
+  let b = 0;
+  if (col >= 0 && row >= 0 && col < lyr.W && row < lyr.H) {
+    const i = row * lyr.W + col;
+    b = lyr.lab[i] || lyr.flow.catchLab[i];
+  }
+  state.sel = b && b !== state.sel ? b : 0;
+  drawCatch();
+  const info = $('selInfo');
+  if (state.sel) {
+    const bb = lyr.byId[state.sel];
+    info.innerHTML = `Bacia <b>#${bb.id}</b>: recebe água de <b>${fmtArea(bb.catchment_m2)}</b> (em amarelo). ` +
+      `Capacidade ${fmtVol(bb.capacity_m3)}; ao encher, extravasa para ${bb.downstream ? '#' + bb.downstream : 'fora da área'}.`;
+  } else info.textContent = 'Clique numa poça (ou em qualquer ponto do mapa) para ver de onde vem a água dela.';
 }
 
 /* ---------------------------------------------------------------- inicialização */
@@ -510,6 +682,9 @@ function initControls() {
     syncSlider(); update();
   };
   $('bgSel').onchange = (e) => { state.bg = e.target.value; drawBackground(); };
+  $('flowChk').onchange = (e) => { state.flowShow = e.target.checked; update(); };
+  $('flowAnimChk').onchange = (e) => { state.flowAnim = e.target.checked; state.flowPhase = 0; drawFlow(); };
+  $('flowDet').oninput = (e) => { state.flowDetail = +e.target.value; update(); };
   $('dmaxSel').onchange = (e) => { state.dmax = parseFloat(e.target.value); buildRamp(); update(); };
   $('alphaInput').oninput = (e) => { state.alpha = parseFloat(e.target.value); buildRamp(); update(); };
   $('dirInput').onchange = async (e) => {
@@ -571,7 +746,7 @@ async function runNewProject() {
     await new Promise((r) => setTimeout(r, 0));
     state.src = null;
     state.layers = {};
-    for (const [k, l] of Object.entries(out.layers)) registerLayer(k, l.meta, l.W, l.H, l.z, l.lab);
+    for (const [k, l] of Object.entries(out.layers)) registerLayer(k, l.meta, l.W, l.H, l.z, l.lab, l.flow);
     await finishOpen(out.project, out.ortho);
     console.log(`projeto processado em ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     $('newProj').classList.add('hidden');
@@ -609,6 +784,7 @@ function initNewProject() {
   initNav();
   initNewProject();
   buildRamp();
+  requestAnimationFrame(flowLoop);
   $('legend').classList.remove('hidden');
   const p = new URLSearchParams(location.search).get('p') || 'data/demo';
   if (location.protocol === 'file:') { $('overlay').classList.add('hidden'); openNewProject(); return; }

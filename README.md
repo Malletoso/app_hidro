@@ -54,6 +54,17 @@ Sem servidor, abra `app/index.html` direto e use **Abrir pasta…** para escolhe
    o que passa da capacidade extravasa para a bacia de jusante ou sai da área. O nível vem da curva
    cota×volume, e os pixels abaixo do nível são pintados pela lâmina.
 
+### Caminhos da água
+
+A direção de escoamento de cada célula é a descida mais íngreme sobre a superfície preenchida
+(em áreas planas, inclusive o fundo das depressões preenchidas, segue a ordem do Priority-Flood).
+O app desenha:
+
+- **linhas azuis** — rede de escoamento até as poças (células com área drenada acima do limiar
+  "Detalhe da rede"), continuando dentro da poça até a lâmina d'água atual;
+- **linhas laranja** — caminho de transbordamento de cada poça cheia até a próxima (ou para fora);
+- **área amarela** — ao clicar numa poça, a área que escoa para ela.
+
 Limitações conhecidas da V1: depressões aninhadas usam um nível único para a bacia composta (os poços
 internos não enchem separadamente); sem tempo, infiltração variável nem dinâmica de escoamento; no MDS,
 copas de árvore viram superfícies sólidas (podem criar "poças" falsas sobre a vegetação).

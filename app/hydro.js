@@ -197,6 +197,81 @@ const Hydro = (() => {
     return { filled, parent, orderList, count: cnt };
   }
 
+  /* Direção de escoamento: vizinho de maior declividade com cota preenchida estritamente menor;
+     em áreas planas (inclusive depressões preenchidas) segue a árvore de inundação. Sempre acíclico. */
+  function receivers(filled, parent, valid, W, H) {
+    const n = W * H, rec = new Int32Array(n);
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      if (!valid[i]) { rec[i] = -1; continue; }
+      const fi = filled[i];
+      let best = 0, bj = -1;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+        const j = rr * W + cc;
+        if (!valid[j]) continue;
+        const s = (fi - filled[j]) / (dr && dc ? Math.SQRT2 : 1);
+        if (s > best) { best = s; bj = j; }
+      }
+      rec[i] = bj >= 0 ? bj : parent[i];
+    }
+    return rec;
+  }
+
+  /* bacia de destino de cada célula, área de contribuição, exutórios, rede de escoamento e
+     caminho de transbordamento de cada bacia. lab = bacias mantidas (1..nb). */
+  function flowFields(pf, valid, lab, W, H, A, nb) {
+    const { filled, parent, orderList, count } = pf;
+    const n = W * H;
+    const rec = receivers(filled, parent, valid, W, H);
+    // destino seguindo o escoamento (receptores são sempre processados antes, na ordem do Priority-Flood)
+    const catchLab = new Uint16Array(n);
+    const catchment = new Float64Array(nb + 1);
+    const entry = new Int32Array(nb + 1).fill(-1), entryK = new Int32Array(nb + 1).fill(-1);
+    for (let k = 0; k < count; k++) {
+      const i = orderList[k], l = lab[i], p = parent[i], r = rec[i];
+      catchLab[i] = l > 0 ? l : r < 0 ? 0 : catchLab[r];
+      catchment[catchLab[i]] += A;
+      if (l > 0 && entry[l] < 0 && p >= 0 && lab[p] !== l) { entry[l] = i; entryK[l] = k; }
+    }
+    const downstream = new Int32Array(nb + 1);
+    for (let b = 1; b <= nb; b++) if (entry[b] >= 0) downstream[b] = catchLab[parent[entry[b]]];
+    // área acumulada a montante (m²); a água para ao chegar numa bacia
+    const acc = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (valid[i]) acc[i] = A;
+    for (let k = count - 1; k >= 0; k--) {
+      const i = orderList[k], r = rec[i];
+      if (r >= 0 && !lab[i]) acc[r] += acc[i];
+    }
+    // caminho de transbordamento: entrada -> ponto de extravasamento -> ... -> próxima bacia ou fora da área
+    const spill = new Array(nb + 1).fill(null);
+    for (let b = 1; b <= nb; b++) {
+      if (entry[b] < 0) continue;
+      const path = [entry[b], parent[entry[b]]];
+      let c = parent[entry[b]];
+      for (let s = 0; s < n; s++) {
+        const r = rec[c];
+        if (r < 0) break;
+        path.push(r);
+        if (lab[r] > 0) break;
+        c = r;
+      }
+      spill[b] = Int32Array.from(path);
+    }
+    return { catchment, entry, entryK, downstream, flow: { rec, acc, catchLab, spill } };
+  }
+
+  /* para projetos já processados (carregados do disco): recalcula só o escoamento */
+  function flowFor(z, lab, W, H, res) {
+    const n = W * H, valid = new Uint8Array(n);
+    let nb = 0;
+    for (let i = 0; i < n; i++) { if (z[i] === z[i]) valid[i] = 1; if (lab[i] > nb) nb = lab[i]; }
+    const pf = priorityFlood(z, valid, W, H);
+    return flowFields(pf, valid, lab, W, H, res * res, nb).flow;
+  }
+
   function analyse(z, W, H, res, opt) {
     const n = W * H, A = res * res;
     const valid = new Uint8Array(n);
@@ -239,18 +314,8 @@ const Hydro = (() => {
     const lab = new Uint16Array(n);
     for (let i = 0; i < n; i++) lab[i] = remap[lab0[i]];
 
-    // primeira bacia ao longo da árvore de inundação (pais são processados antes dos filhos)
-    const firstLab = new Int32Array(n);
-    const catchment = new Float64Array(nb + 1);
-    const entry = new Int32Array(nb + 1).fill(-1), entryK = new Int32Array(nb + 1).fill(-1);
-    for (let k = 0; k < count; k++) {
-      const i = orderList[k], l = lab[i], p = parent[i];
-      firstLab[i] = l > 0 ? l : p < 0 ? 0 : firstLab[p];
-      catchment[firstLab[i]] += A;
-      if (l > 0 && entry[l] < 0 && p >= 0 && lab[p] !== l) { entry[l] = i; entryK[l] = k; }
-    }
-    const downstream = new Int32Array(nb + 1);
-    for (let b = 1; b <= nb; b++) if (entry[b] >= 0) downstream[b] = firstLab[parent[entry[b]]];
+    const fl = flowFields({ filled, parent, orderList, count }, valid, lab, W, H, A, nb);
+    const { catchment, entry, entryK, downstream } = fl;
     const topoIds = []; for (let b = 1; b <= nb; b++) topoIds.push(b);
     topoIds.sort((a, b) => entryK[b] - entryK[a]);
     const topo = new Int32Array(nb + 1);
@@ -297,6 +362,7 @@ const Hydro = (() => {
     }
     return {
       lab,
+      flow: fl.flow,
       meta: {
         cell_area_m2: A,
         valid_area_m2: nValid * A,
@@ -345,7 +411,7 @@ const Hydro = (() => {
       const t0 = performance.now();
       const r = analyse(z, W, H, res, opt);
       console.log(`${tag}: ${r.meta.basins.length} bacias em ${(performance.now() - t0).toFixed(0)} ms`);
-      layers[key] = { meta: r.meta, W, H, z, lab: r.lab };
+      layers[key] = { meta: r.meta, W, H, z, lab: r.lab, flow: r.flow };
       project.layers[key] = { label };
     }
     let ortho = null;
@@ -358,5 +424,5 @@ const Hydro = (() => {
     return { project, layers, ortho };
   }
 
-  return { build };
+  return { build, flowFor };
 })();
