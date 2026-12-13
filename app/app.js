@@ -96,18 +96,18 @@ function fileSource(files) {
 async function loadLayer(key) {
   if (state.layers[key]) return state.layers[key];
   const def = state.project.layers[key];
-  const [meta, hm, lb] = await Promise.all([
-    state.src.json(def.basins), state.src.buf(def.heightmap), state.src.buf(def.labels),
-  ]);
-  const H = await decodePNG16(hm), L = await decodePNG16(lb);
-  const n = H.w * H.h, enc = meta.height_encoding;
+  const [info, hm] = await Promise.all([state.src.json(def.basins), state.src.buf(def.heightmap)]);
+  const H = await decodePNG16(hm);
+  const n = H.w * H.h, enc = info.height_encoding;
   const z = new Float32Array(n);
   for (let i = 0; i < n; i++) z[i] = H.data[i] === 0 ? NaN : enc.zmin + (H.data[i] - 1) * enc.scale;
-  return registerLayer(key, meta, H.w, H.h, z, L.data);
+  // a hierarquia de depressões é sempre montada aqui (mesmo motor do processamento no navegador)
+  const p = info.params || {};
+  const r = Hydro.analyseGrid(z, H.w, H.h, state.project.grid.res, { minDepth: p.min_depth, minVolume: p.min_volume });
+  return registerLayer(key, r.meta, H.w, H.h, z, r.lab, r.flow, r.thr, r.dest);
 }
 
-function registerLayer(key, meta, W, Hh, z, labData, flow) {
-  if (!flow) flow = Hydro.flowFor(z, labData, W, Hh, Math.sqrt(meta.cell_area_m2));
+function registerLayer(key, meta, W, Hh, z, labData, flow, thr, dest) {
   const n = W * Hh;
   const L = { data: labData };
   const basins = meta.basins;
@@ -123,22 +123,12 @@ function registerLayer(key, meta, W, Hh, z, labData, flow) {
 
   const byId = new Array(nb + 1);
   for (const b of basins) byId[b.id] = b;
-  const topo = basins.slice().sort((a, b) => a.topo - b.topo); // montante -> jusante
-  const lyr = { key, meta, W, H: Hh, z, lab: L.data, basins, byId, topo, start, pix, hill: null, flow };
+  const lyr = { key, meta, W, H: Hh, z, lab: L.data, thr, dest, basins, byId, start, pix, hill: null, flow };
   state.layers[key] = lyr;
   return lyr;
 }
 
-/* ---------------------------------------------------------------- simulação (fill & spill) */
-function levelFromVolume(curve, v) {
-  const V = curve.v, Z = curve.z;
-  if (v <= 0) return null;
-  if (v >= V[V.length - 1]) return Z[Z.length - 1];
-  let lo = 0, hi = V.length - 1;
-  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (V[m] <= v) lo = m; else hi = m; }
-  const t = (v - V[lo]) / (V[hi] - V[lo] || 1);
-  return Z[lo] + t * (Z[hi] - Z[lo]);
-}
+/* ---------------------------------------------------------------- simulação (fill-spill-merge, em hydro.js) */
 function areaFromLevel(curve, zl) {
   const Z = curve.z, A = curve.a;
   let lo = 0, hi = Z.length - 1;
@@ -148,33 +138,37 @@ function areaFromLevel(curve, zl) {
   return A[lo] + t * (A[hi] - A[lo]);
 }
 
-function simulate(lyr, mm, C, withLevels = true) {
-  const nb = lyr.basins.length;
+function simulate(lyr, mm, C) {
   const depth = (mm / 1000) * C;
-  const inflow = new Float64Array(nb + 1);
-  const stored = new Float64Array(nb + 1);
-  const level = withLevels ? new Float64Array(nb + 1).fill(NaN) : null;
-  const overflow = new Float64Array(nb + 1);
-  let lost = depth * lyr.meta.outside_catchment_m2, totStored = 0, full = 0, wet = 0;
-  for (const b of lyr.topo) {
-    const vin = inflow[b.id] + depth * b.catchment_m2;
-    const s = Math.min(vin, b.capacity_m3);
-    stored[b.id] = s; totStored += s;
-    const over = vin - s;
-    if (over > 1e-9) { full++; overflow[b.id] = over; if (b.downstream > 0) inflow[b.downstream] += over; else lost += over; }
-    if (s > 0) wet++;
-    if (withLevels && s > 0) { const zl = levelFromVolume(b.curve, s); if (zl !== null) level[b.id] = zl; }
+  const r = Hydro.simulate(lyr.meta, depth);
+  r.mm = mm;
+  r.applied = depth * lyr.meta.valid_area_m2;
+  // poças visíveis = nós com água própria que ainda não se uniram ao vizinho
+  r.ponds = [];
+  let area = 0;
+  for (const b of lyr.basins) {
+    if (r.own[b.id] === r.own[b.id] && !r.mergedUp(b.id)) {
+      r.ponds.push(b);
+      area += areaFromLevel(b.curve, r.level[b.id]);
+    }
   }
-  return { mm, applied: depth * lyr.meta.valid_area_m2, stored, level, overflow, totStored, lost, full, wet };
+  r.pondArea = area;
+  return r;
+}
+/* nó visível (a poça que o usuário vê) que contém o nó id */
+function visibleNode(lyr, r, id) {
+  while (id && r.mergedUp(id)) id = lyr.byId[id].parent;
+  return id;
 }
 
 function mmToFill(lyr, C) {
   const cap = lyr.meta.total_capacity_m3;
   if (cap <= 0) return 10;
   let hi = 1;
-  while (simulate(lyr, hi, C, false).totStored < 0.995 * cap && hi < 1e7) hi *= 2;
+  const st = (mm) => Hydro.simulate(lyr.meta, (mm / 1000) * C).totStored;
+  while (st(hi) < 0.995 * cap && hi < 1e7) hi *= 2;
   let lo = 0;
-  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (simulate(lyr, m, C, false).totStored < 0.995 * cap) lo = m; else hi = m; }
+  for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (st(m) < 0.995 * cap) lo = m; else hi = m; }
   return hi;
 }
 function niceCeil(v) {
@@ -206,7 +200,7 @@ function buildRamp() {
   $('legMid').textContent = fmtDepth(state.dmax / 2);
   $('legMax').textContent = '≥ ' + fmtDepth(state.dmax);
 }
-const fmtDepth = (d) => (d < 1 ? fmt(d * 100, 0) + ' cm' : fmt(d, d < 10 ? 1 : 0) + ' m');
+const fmtDepth = (d) => (d < 0.995 ? fmt(d * 100, 0) + ' cm' : fmt(d, d < 10 ? 1 : 0) + ' m');
 
 let waterImg = null;
 function paint() {
@@ -220,13 +214,13 @@ function paint() {
   d32.fill(0);
   const k = 255 / state.dmax;
   let wetPx = 0, maxDepth = 0;
-  const { z, start, pix } = lyr;
+  const { z, start, pix, thr } = lyr;
   for (const b of lyr.basins) {
     const zl = res.level[b.id];
     if (!(zl > b.min_z)) continue;
     for (let j = start[b.id], e = start[b.id + 1]; j < e; j++) {
       const p = pix[j], dd = zl - z[p];
-      if (dd > 0) {
+      if (dd > 0 && thr[p] <= zl) {
         d32[p] = RAMP[dd >= state.dmax ? 255 : (dd * k) | 0];
         wetPx++;
         if (dd > maxDepth) maxDepth = dd;
@@ -316,14 +310,14 @@ function update() {
   $('sLost').textContent = fmtVol(r.lost);
   $('sArea').textContent = fmtArea(r.wetArea);
   $('sDepth').textContent = r.maxDepth > 0 ? fmtDepth(r.maxDepth) : '—';
-  $('sBasins').textContent = `${fmt(r.wet)} / ${fmt(r.full)}  de ${fmt(lyr.basins.length)}`;
+  $('sBasins').textContent = `${fmt(r.ponds.length)} / ${fmt(r.full)}`;
   $('capBar').style.width = (cap > 0 ? (100 * r.totStored) / cap : 0) + '%';
   renderTop(lyr, r);
+  if (typeof extrasAfterUpdate === 'function') extrasAfterUpdate();
 }
 
 function renderTop(lyr, r) {
-  const rows = [];
-  for (const b of lyr.basins) if (r.stored[b.id] > 0) rows.push(b);
+  const rows = r.ponds.slice();
   rows.sort((a, b) => r.stored[b.id] - r.stored[a.id]);
   const tb = $('topBody');
   tb.innerHTML = '';
@@ -331,7 +325,7 @@ function renderTop(lyr, r) {
     const zl = r.level[b.id];
     const tr = document.createElement('tr');
     tr.className = 'click';
-    const fullTag = r.stored[b.id] >= b.capacity_m3 - 1e-6 ? ' <span class="tag">cheia</span>' : '';
+    const fullTag = r.overflow[b.id] > 0 ? ' <span class="tag">transbordando</span>' : '';
     tr.innerHTML = `<td>#${b.id}${fullTag}</td><td>${fmt(r.stored[b.id], r.stored[b.id] < 10 ? 2 : 0)}</td>` +
       `<td>${fmt(zl - b.min_z, 2)}</td><td>${fmt(areaFromLevel(b.curve, zl), 0)}</td>`;
     tr.onclick = () => zoomToBasin(lyr, b);
@@ -349,6 +343,7 @@ async function setLayer(key) {
     state.active = key;
     state.sel = 0;
     drawCatch();
+    if (typeof extrasOnLayer === 'function') extrasOnLayer();
     for (const b of document.querySelectorAll('#layerSeg button')) b.classList.toggle('on', b.dataset.layer === key);
     const stage = $('stage');
     stage.style.width = lyr.W + 'px';
@@ -431,18 +426,23 @@ function showTip(e) {
   if (col < 0 || row < 0 || col >= lyr.W || row >= lyr.H) { tip.style.display = 'none'; return; }
   const i = row * lyr.W + col, zz = lyr.z[i];
   if (Number.isNaN(zz)) { tip.style.display = 'none'; return; }
-  const bid = lyr.lab[i];
+  const R = state.result, cellId = lyr.lab[i];
   let html = `Cota ${fmt(zz, 2)} m`;
-  if (bid) {
-    const b = lyr.byId[bid], zl = state.result.level[bid], st = state.result.stored[bid];
-    const dd = zl > zz ? zl - zz : 0;
-    html += `<br>Bacia #${bid} — lâmina aqui: <b>${dd > 0 ? fmtDepth(dd) : 'seco'}</b>`;
+  const zl0 = cellId ? R.level[cellId] : NaN;
+  const wet = cellId && zl0 > zz && lyr.thr[i] <= zl0;
+  if (wet) {
+    const bid = visibleNode(lyr, R, cellId);
+    const b = lyr.byId[bid], zl = R.level[bid], st = R.stored[bid];
+    html += ` · nível d'água ${fmt(zl, 2)} m`;
+    html += `<br>Poça #${bid} — lâmina aqui: <b>${fmtDepth(zl - zz)}</b>`;
     html += `<br>Volume ${fmtVol(st)} de ${fmtVol(b.capacity_m3)} (${fmt((100 * st) / b.capacity_m3, 0)}%)`;
-    html += `<br>Contribuição ${fmtArea(b.catchment_m2)} · extravasa → ${b.downstream ? '#' + b.downstream : 'fora da área'}`;
-    if (state.result.overflow[bid] > 0) html += `<br><span style="color:#ffb36b">Transbordando ${fmtVol(state.result.overflow[bid])}</span>`;
+    html += `<br>Contribuição ${fmtArea(b.catchment_m2)} · extravasa → ${spillTarget(lyr, b)}`;
+    if (!b.leaf) html += `<br><span style="color:var(--muted)">Poças unidas: ${b.children.map((c) => '#' + c).join(', ')}</span>`;
+    if (R.overflow[bid] > 0) html += `<br><span style="color:#ffb36b">Transbordando ${fmtVol(R.overflow[bid])}</span>`;
   } else {
-    const dest = lyr.flow.catchLab[i];
-    html += `<br>A água daqui escoa para ${dest ? '<b>bacia #' + dest + '</b>' : '<b>fora da área</b>'}`;
+    const dest = lyr.dest[i];
+    html += cellId ? ' · seco' : '';
+    html += `<br>A água daqui escoa para ${dest ? '<b>poça #' + visibleNode(lyr, R, dest) + '</b>' : '<b>fora da área</b>'}`;
     html += `<br>Área drenando por este ponto: ${fmtArea(lyr.flow.acc[i])}`;
   }
   tip.innerHTML = html;
@@ -558,8 +558,8 @@ function buildFlowDynamic(lyr) {
   for (const e of nw.ends) descendInto(lyr, e, inner);
   const spills = [];
   for (const b of lyr.basins) {
-    const over = state.result.overflow[b.id], sp = lyr.flow.spill[b.id];
-    if (!(over > 0) || !sp) continue;
+    const over = state.result.overflow[b.id], sp = b.spill_path;
+    if (!(over > 0) || !sp || sp.length < 2) continue;
     const p = new Path2D();
     p.moveTo(cx(sp[0], W), cy(sp[0], W));
     for (let k = 1; k < sp.length; k++) p.lineTo(cx(sp[k], W), cy(sp[k], W));
@@ -614,13 +614,17 @@ function drawCatch() {
   if (!lyr || !state.sel) { cv.width = 1; cv.height = 1; return; }
   cv.width = lyr.W; cv.height = lyr.H;
   const ctx = cv.getContext('2d'), img = ctx.createImageData(lyr.W, lyr.H), d32 = new Uint32Array(img.data.buffer);
-  const cl = lyr.flow.catchLab, lab = lyr.lab, b = state.sel;
+  const cl = lyr.dest, lab = lyr.lab;
+  // a poça selecionada e todas as sub-poças que ela contém
+  const inSub = new Uint8Array(lyr.basins.length + 1);
+  const st = [state.sel];
+  while (st.length) { const id = st.pop(); inSub[id] = 1; for (const c of lyr.byId[id].children) st.push(c); }
   const fillC = (90 << 24) | (20 << 16) | (214 << 8) | 255, edgeC = (230 << 24) | (0 << 16) | (190 << 8) | 255;
   const W = lyr.W, H = lyr.H;
+  const inC = (j) => inSub[cl[j]] === 1 || inSub[lab[j]] === 1;
   for (let i = 0; i < cl.length; i++) {
-    if (cl[i] !== b && lab[i] !== b) continue;
+    if (!inC(i)) continue;
     const r = (i / W) | 0, c = i - r * W;
-    const inC = (j) => cl[j] === b || lab[j] === b;
     const edge = r === 0 || c === 0 || r === H - 1 || c === W - 1 || !inC(i - 1) || !inC(i + 1) || !inC(i - W) || !inC(i + W);
     d32[i] = edge ? edgeC : fillC;
   }
@@ -636,16 +640,28 @@ function selectAt(e) {
   let b = 0;
   if (col >= 0 && row >= 0 && col < lyr.W && row < lyr.H) {
     const i = row * lyr.W + col;
-    b = lyr.lab[i] || lyr.flow.catchLab[i];
+    b = lyr.lab[i] || lyr.dest[i];
+    if (b) b = visibleNode(lyr, state.result, b);
   }
   state.sel = b && b !== state.sel ? b : 0;
   drawCatch();
-  const info = $('selInfo');
-  if (state.sel) {
+  renderSelInfo();
+}
+function renderSelInfo() {
+  const lyr = state.layers[state.active], info = $('selInfo');
+  if (state.sel && lyr && lyr.byId[state.sel]) {
     const bb = lyr.byId[state.sel];
-    info.innerHTML = `Bacia <b>#${bb.id}</b>: recebe água de <b>${fmtArea(bb.catchment_m2)}</b> (em amarelo). ` +
-      `Capacidade ${fmtVol(bb.capacity_m3)}; ao encher, extravasa para ${bb.downstream ? '#' + bb.downstream : 'fora da área'}.`;
+    info.innerHTML = `Poça <b>#${bb.id}</b>: recebe água de <b>${fmtArea(bb.catchment_m2)}</b> (em amarelo). ` +
+      `Capacidade ${fmtVol(bb.capacity_m3)} até a cota ${fmt(bb.spill_z, 2)} m; ao encher, extravasa para ${spillTarget(lyr, bb)}.` +
+      (bb.leaf ? '' : ` Formada pela união de ${bb.children.map((c) => '#' + c).join(' e ')}.`);
   } else info.textContent = 'Clique numa poça (ou em qualquer ponto do mapa) para ver de onde vem a água dela.';
+}
+function spillTarget(lyr, b) {
+  if (b.parent) {
+    const sib = lyr.byId[b.parent].children.filter((c) => c !== b.id);
+    return b.downstream ? `#${b.downstream} (e, cheias, unem-se em #${b.parent})` : `#${sib[0] || b.parent}`;
+  }
+  return b.downstream ? '#' + b.downstream : 'fora da área';
 }
 
 /* ---------------------------------------------------------------- inicialização */
@@ -688,6 +704,7 @@ async function finishOpen(P, orthoImg) {
   if (orthoImg) state.bg = 'ortho';
   bgSel.value = state.bg;
 
+  if (typeof extrasOnOpen === 'function') extrasOnOpen();
   const first = P.layers.mdt ? 'mdt' : Object.keys(P.layers)[0];
   await setLayer(first);
   // escala do slider: chuva que enche ~todas as bacias (maior entre as camadas)
@@ -706,10 +723,11 @@ function initControls() {
     for (const o of document.querySelectorAll('#unitSeg button')) o.classList.toggle('on', o === b);
     syncSlider(); update();
   };
-  $('slider').oninput = (e) => { const t = e.target.value / 1000; state.mm = state.maxMM * t * t; update(); };
+  $('slider').oninput = (e) => { const t = e.target.value / 1000; state.mm = state.maxMM * t * t; state.event = ''; update(); };
   $('loadInput').onchange = (e) => {
     const v = Math.max(0, parseFloat(e.target.value) || 0);
     setFromLoadValue(v);
+    state.event = '';
     if (state.mm > state.maxMM) state.maxMM = niceCeil(state.mm);
     syncSlider(); update();
   };
@@ -739,11 +757,12 @@ function initControls() {
 }
 
 /* ---------------------------------------------------------------- novo projeto a partir de GeoTIFFs */
-const newFiles = { dtm: null, dsm: null, ortho: null };
+const newFiles = { dtm: null, dsm: null, ortho: null, cmp: null };
 
 function guessSlot(name) {
   const n = name.toLowerCase();
-  if (/(dtm|mdt|terrain|terreno|dem)/.test(n)) return 'dtm';
+  if (/(antes|depois|compar|cmp|before|after)/.test(n)) return 'cmp';
+  if (/(dtm|mdt|terrain|terreno|dem)/.test(n)) return newFiles.dtm ? 'cmp' : 'dtm';
   if (/(dsm|mds|surface|superf)/.test(n)) return 'dsm';
   if (/(ortho|orto|rgb|mosaic)/.test(n)) return 'ortho';
   return null;
@@ -757,7 +776,7 @@ function assignFiles(files) {
   renderNewFiles();
 }
 function renderNewFiles() {
-  for (const k of ['dtm', 'dsm', 'ortho']) {
+  for (const k of ['dtm', 'dsm', 'ortho', 'cmp']) {
     const f = newFiles[k];
     $('nf_' + k).textContent = f ? `${f.name} (${fmt(f.size / 1048576, 1)} MB)` : 'nenhum arquivo';
     $('nf_' + k).classList.toggle('set', !!f);
@@ -790,7 +809,7 @@ async function runNewProject() {
     await new Promise((r) => setTimeout(r, 0));
     state.src = null;
     state.layers = {};
-    for (const [k, l] of Object.entries(out.layers)) registerLayer(k, l.meta, l.W, l.H, l.z, l.lab, l.flow);
+    for (const [k, l] of Object.entries(out.layers)) registerLayer(k, l.meta, l.W, l.H, l.z, l.lab, l.flow, l.thr, l.dest);
     await finishOpen(out.project, out.ortho);
     console.log(`projeto processado em ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     $('newProj').classList.add('hidden');
@@ -803,7 +822,7 @@ async function runNewProject() {
   }
 }
 function initNewProject() {
-  for (const k of ['dtm', 'dsm', 'ortho']) {
+  for (const k of ['dtm', 'dsm', 'ortho', 'cmp']) {
     $('nfi_' + k).onchange = (e) => { if (e.target.files[0]) { newFiles[k] = e.target.files[0]; renderNewFiles(); } e.target.value = ''; };
     $('nfx_' + k).onclick = () => { newFiles[k] = null; renderNewFiles(); };
   }

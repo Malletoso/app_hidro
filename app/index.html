@@ -83,6 +83,18 @@
   input[type=text] { padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
   body.dropping::after { content: "Solte os arquivos .tif"; position: fixed; inset: 10px; border: 3px dashed var(--accent); border-radius: 14px;
     background: rgba(31,111,209,.12); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 600; color: var(--accent); z-index: 20; pointer-events: none; }
+  #water, #cmpCv { image-rendering: pixelated; }
+  details { margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  details summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--accent); }
+  .eq { font-size: 12px; margin: 6px 0; color: var(--ink); }
+  .pgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 6px; }
+  .pgrid label { font-size: 11px; color: var(--muted); display: flex; flex-direction: column; }
+  .pgrid input { width: 100%; padding: 3px 4px; font-size: 12px; }
+  table.idf, table.cmp { margin: 6px 0; }
+  table.idf th, table.idf td { padding: 2px 3px; text-align: center !important; }
+  table.cmp td:first-child { color: var(--muted); }
+  .btns2 { display: flex; flex-wrap: wrap; gap: 6px; }
+  #cmpLegend { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -94,8 +106,9 @@
   <section>
     <h2>Superfície</h2>
     <div class="seg" id="layerSeg">
-      <button data-layer="mdt">Terreno natural (MDT)</button>
-      <button data-layer="mds">Superfície real (MDS)</button>
+      <button data-layer="mdt" title="Terreno natural (MDT)">Terreno (MDT)</button>
+      <button data-layer="mds" title="Superfície real (MDS)">Superfície (MDS)</button>
+      <button data-layer="cmp" title="Segundo MDT, para comparação antes/depois" class="hidden">2º MDT</button>
     </div>
     <div class="row" style="margin-top:10px">
       <label for="bgSel">Fundo</label>
@@ -128,6 +141,42 @@
       <label for="cInput" title="Fração da chuva que vira escoamento (1 = solo impermeável)">Coef. de escoamento C</label>
       <input type="number" id="cInput" min="0" max="1" step="0.05" value="1">
     </div>
+    <details id="idfBox">
+      <summary>Chuva de projeto (curva IDF)</summary>
+      <div class="row"><label for="idfPreset">Equação</label><select id="idfPreset" style="width:170px"></select></div>
+      <div class="row"><label for="idfForm">Forma</label>
+        <select id="idfForm" style="width:170px">
+          <option value="geral">Geral (K, a, b, c)</option>
+          <option value="daee">DAEE-SP (Martinez &amp; Magni)</option>
+        </select></div>
+      <div class="eq" id="idfEq"></div>
+      <div class="pgrid" id="idfParams"></div>
+      <div class="row"><label for="idfT">Período de retorno</label>
+        <select id="idfT"><option value="2">2 anos</option><option value="5">5 anos</option><option value="10">10 anos</option>
+          <option value="25">25 anos</option><option value="50">50 anos</option><option value="100">100 anos</option></select></div>
+      <div class="row"><label for="idfT2" title="Para o modelo estático, use uma duração próxima do tempo de concentração da área">Duração da chuva (min)</label>
+        <input type="number" id="idfT2" min="1" step="5" value="60"></div>
+      <div class="equiv" id="idfOut"></div>
+      <table class="top idf" id="idfTable"></table>
+      <button class="btn wide" id="idfApply">Aplicar esta chuva</button>
+      <div class="note">Use a equação IDF do seu município (DAEE-SP: “Equações de chuvas intensas do Estado de São Paulo”;
+        outros estados: programa Plúvio/UFV ou ANA, que dão K, a, b, c). A chuva total do evento é aplicada de uma vez
+        (modelo sem tempo); ajuste o coeficiente C para descontar a infiltração.</div>
+    </details>
+  </section>
+
+  <section id="cmpSec" class="hidden">
+    <h2>Comparação (antes / depois)</h2>
+    <div class="note" style="margin:0 0 6px">Atual: <b id="cmpCur"></b></div>
+    <div class="row"><label for="cmpSel">Comparar com</label><select id="cmpSel" style="width:170px"></select></div>
+    <div class="row"><label for="cmpMode">Mostrar no mapa</label>
+      <select id="cmpMode" style="width:170px">
+        <option value="lamina">Diferença de lâmina</option>
+        <option value="dz">Diferença de cota (Δz)</option>
+        <option value="none">Nada (só a tabela)</option>
+      </select></div>
+    <table class="top cmp" id="cmpTable"></table>
+    <div class="note" id="cmpNote"></div>
   </section>
 
   <section>
@@ -145,11 +194,11 @@
     <h2>Resultado</h2>
     <dl class="stats">
       <dt>Volume aplicado</dt><dd id="sApplied">—</dd>
-      <dt>Retido nas bacias</dt><dd id="sStored">—</dd>
+      <dt>Retido nas poças</dt><dd id="sStored">—</dd>
       <dt>Escoou para fora da área</dt><dd id="sLost">—</dd>
       <dt>Área alagada</dt><dd id="sArea">—</dd>
       <dt>Lâmina máxima</dt><dd id="sDepth">—</dd>
-      <dt>Bacias com água / cheias</dt><dd id="sBasins">—</dd>
+      <dt>Poças formadas / transbordando</dt><dd id="sBasins">—</dd>
     </dl>
     <div class="note">Uso da capacidade total de armazenamento</div>
     <div class="bar"><div id="capBar"></div></div>
@@ -158,7 +207,7 @@
   <section>
     <h2>Maiores acúmulos</h2>
     <table class="top">
-      <thead><tr><th>Bacia</th><th>Volume m³</th><th>Lâmina m</th><th>Área m²</th></tr></thead>
+      <thead><tr><th>Poça</th><th>Volume m³</th><th>Lâmina m</th><th>Área m²</th></tr></thead>
       <tbody id="topBody"></tbody>
     </table>
     <div class="note">Clique numa linha para centralizar.</div>
@@ -184,19 +233,38 @@
   </section>
 
   <section>
+    <h2>Exportar</h2>
+    <div class="btns2">
+      <button class="btn ghost small" id="expTif" title="Lâmina d'água (m) em float32, georreferenciada — abre no QGIS">Lâmina GeoTIFF</button>
+      <button class="btn ghost small" id="expCsv" title="Tabela das poças (cotas, volumes, áreas) — abre no Excel">Poças CSV</button>
+      <button class="btn ghost small" id="expPng" title="Imagem do mapa como está na tela">Imagem PNG</button>
+    </div>
+    <div class="row" style="margin-top:10px"><label for="animDur">Animação da chuva (0 → atual), duração (s)</label>
+      <input type="number" id="animDur" value="6" min="2" max="30" step="1" style="width:60px"></div>
+    <div class="btns2">
+      <button class="btn ghost small" id="expGif">GIF</button>
+      <button class="btn ghost small" id="expWebm">Vídeo WebM</button>
+      <button class="btn ghost small hidden" id="expMp4">Vídeo MP4</button>
+    </div>
+    <div class="note" id="animMsg"></div>
+  </section>
+
+  <section>
     <h2>Projeto</h2>
     <button class="btn wide" id="btnNew">Novo projeto (MDT, MDS e ortomosaico)…</button>
     <label class="btn ghost wide" for="dirInput">Abrir pasta já processada…</label>
     <div class="note">Dica: arraste os arquivos .tif para qualquer lugar da janela.</div>
   </section>
-  <div class="note">Modelo estático: cada bacia recebe a chuva da sua área de contribuição; o excedente
-    extravasa para a bacia de jusante ou sai da área. Não há tempo, infiltração variável nem dinâmica de fluxo.</div>
+  <div class="note">Modelo estático (fill-spill-merge): cada poça recebe a chuva da sua área de contribuição; cheia, o
+    excedente segue morro abaixo até a próxima poça ou sai da área, e poças vizinhas se unem quando a água passa da sela
+    entre elas. Não há tempo, infiltração variável nem dinâmica de fluxo.</div>
 </aside>
 
 <main id="main">
   <div id="stage">
     <canvas id="bg"></canvas>
     <canvas id="water"></canvas>
+    <canvas id="cmpCv"></canvas>
     <canvas id="catchHL"></canvas>
     <canvas id="flow"></canvas>
   </div>
@@ -213,6 +281,7 @@
     <div class="lg"><span class="sw" style="background:#8be3ff"></span>Caminho da água <b style="color:#2a8fc0">➤</b> sentido</div>
     <div class="lg"><span class="sw" style="background:#ff9a3c"></span>Transbordamento (poça cheia) <b style="color:#e07b1f">➤</b></div>
     <div class="lg"><span class="sw" style="background:#ffd614"></span>Área que escoa para a poça selecionada</div>
+    <div id="cmpLegend" class="hidden"></div>
   </div>
   <div id="overlay">
     <div class="box" id="overlayBox">Carregando…</div>
@@ -239,6 +308,11 @@
       <label class="btn ghost small" for="nfi_ortho">Escolher…</label><button class="x" id="nfx_ortho" title="Remover">×</button>
       <input type="file" id="nfi_ortho" accept=".tif,.tiff" class="hidden">
     </div>
+    <div class="frow">
+      <div><b>2º MDT</b> <span class="opt">opcional — outra data (antes/depois) para comparar</span><div class="fname" id="nf_cmp"></div></div>
+      <label class="btn ghost small" for="nfi_cmp">Escolher…</label><button class="x" id="nfx_cmp" title="Remover">×</button>
+      <input type="file" id="nfi_cmp" accept=".tif,.tiff" class="hidden">
+    </div>
     <div class="row"><label for="npName">Nome do projeto</label><input type="text" id="npName" style="width:200px"></div>
     <div class="row">
       <label for="npRes">Resolução da grade de simulação</label>
@@ -264,5 +338,6 @@
 <script src="tiff.js"></script>
 <script src="hydro.js"></script>
 <script src="app.js"></script>
+<script src="extras.js"></script>
 </body>
 </html>

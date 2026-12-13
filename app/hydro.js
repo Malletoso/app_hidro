@@ -1,7 +1,6 @@
 'use strict';
-/* Pré-processamento no navegador — mesmo modelo do preprocess.py:
-   reamostragem (média por célula), Priority-Flood com árvore de inundação, bacias 8-conectadas,
-   área de contribuição, bacia de jusante e curvas cota×área×volume. */
+/* Motor hidrológico no navegador: reamostragem dos GeoTIFFs, hierarquia de depressões
+   (fill-spill-merge), escoamento superficial, curvas cota×área×volume e simulação. */
 const Hydro = (() => {
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -220,161 +219,367 @@ const Hydro = (() => {
     return rec;
   }
 
-  /* bacia de destino de cada célula, área de contribuição, exutórios, rede de escoamento e
-     caminho de transbordamento de cada bacia. lab = bacias mantidas (1..nb). */
-  function flowFields(pf, valid, lab, W, H, A, nb) {
-    const { filled, parent, orderList, count } = pf;
-    const n = W * H;
-    const rec = receivers(filled, parent, valid, W, H);
-    // destino seguindo o escoamento (receptores são sempre processados antes, na ordem do Priority-Flood)
-    const catchLab = new Uint16Array(n);
-    const catchment = new Float64Array(nb + 1);
-    const entry = new Int32Array(nb + 1).fill(-1), entryK = new Int32Array(nb + 1).fill(-1);
-    for (let k = 0; k < count; k++) {
-      const i = orderList[k], l = lab[i], p = parent[i], r = rec[i];
-      catchLab[i] = l > 0 ? l : r < 0 ? 0 : catchLab[r];
-      catchment[catchLab[i]] += A;
-      if (l > 0 && entry[l] < 0 && p >= 0 && lab[p] !== l) { entry[l] = i; entryK[l] = k; }
-    }
-    const downstream = new Int32Array(nb + 1);
-    for (let b = 1; b <= nb; b++) if (entry[b] >= 0) downstream[b] = catchLab[parent[entry[b]]];
-    // área acumulada a montante (m²); a água para ao chegar numa bacia
-    const acc = new Float32Array(n);
-    for (let i = 0; i < n; i++) if (valid[i]) acc[i] = A;
-    for (let k = count - 1; k >= 0; k--) {
-      const i = orderList[k], r = rec[i];
-      if (r >= 0 && !lab[i]) acc[r] += acc[i];
-    }
-    // caminho de transbordamento: entrada -> ponto de extravasamento -> ... -> próxima bacia ou fora da área
-    const spill = new Array(nb + 1).fill(null);
-    for (let b = 1; b <= nb; b++) {
-      if (entry[b] < 0) continue;
-      const path = [entry[b], parent[entry[b]]];
-      let c = parent[entry[b]];
-      for (let s = 0; s < n; s++) {
-        const r = rec[c];
-        if (r < 0) break;
-        path.push(r);
-        if (lab[r] > 0) break;
-        c = r;
-      }
-      spill[b] = Int32Array.from(path);
-    }
-    return { catchment, entry, entryK, downstream, flow: { rec, acc, catchLab, spill } };
-  }
-
-  /* para projetos já processados (carregados do disco): recalcula só o escoamento */
-  function flowFor(z, lab, W, H, res) {
-    const n = W * H, valid = new Uint8Array(n);
-    let nb = 0;
-    for (let i = 0; i < n; i++) { if (z[i] === z[i]) valid[i] = 1; if (lab[i] > nb) nb = lab[i]; }
-    const pf = priorityFlood(z, valid, W, H);
-    return flowFields(pf, valid, lab, W, H, res * res, nb).flow;
-  }
-
-  function analyse(z, W, H, res, opt) {
+  /* ======================================================================
+     HIERARQUIA DE DEPRESSÕES (fill-spill-merge)
+     Varre as células em ordem crescente de cota com union-find. Cada mínimo local cria uma região;
+     quando duas regiões se encontram numa sela, cada uma vira um nó "cheio até a sela" e nasce um
+     nó pai que passa a encher acima da sela. Regiões que tocam a borda/nodata ("oceano") extravasam
+     para fora — a água segue morro abaixo a partir do ponto de sela até a próxima depressão.
+     Micro-depressões (abaixo de profundidade/volume mínimos) são absorvidas: a água passa por elas.
+     ====================================================================== */
+  function analyse(z, W, H, res, opt = {}) {
     const n = W * H, A = res * res;
+    const minDepth = opt.minDepth ?? 0.02, minVol = opt.minVolume ?? 0.05;
+    const step = opt.step ?? 0.01, maxPts = opt.maxCurvePoints ?? 200;
     const valid = new Uint8Array(n);
-    let nValid = 0;
-    for (let i = 0; i < n; i++) if (z[i] === z[i]) { valid[i] = 1; nValid++; }
+    let nValid = 0, zmin = Infinity, zmax = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const v = z[i];
+      if (v === v) { valid[i] = 1; nValid++; if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
+    }
     if (!nValid) throw new Error('nenhum pixel válido na grade');
-    const { filled, parent, orderList, count } = priorityFlood(z, valid, W, H);
 
-    // componentes 8-conectados de (preenchido - original) > 0
-    const lab0 = new Int32Array(n), stack = new Int32Array(n);
-    let n0 = 0;
-    const isDep = (i) => valid[i] && filled[i] - z[i] > 1e-4;
-    for (let s = 0; s < n; s++) {
-      if (lab0[s] || !isDep(s)) continue;
-      n0++;
-      let sp = 0; stack[sp++] = s; lab0[s] = n0;
-      while (sp) {
-        const i = stack[--sp], r = (i / W) | 0, c = i - r * W;
-        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-          const rr = r + dr, cc = c + dc;
-          if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
-          const j = rr * W + cc;
-          if (!lab0[j] && isDep(j)) { lab0[j] = n0; stack[sp++] = j; }
+    // 1) ordem crescente de cota (counting sort, passos de 0,1 mm)
+    const range = zmax - zmin;
+    const NBK = Math.max(1, Math.min(1 << 24, Math.ceil(range / 1e-4) + 1));
+    const sc = range > 0 ? (NBK - 1) / range : 0;
+    const bstart = new Uint32Array(NBK + 1);
+    for (let i = 0; i < n; i++) if (valid[i]) bstart[((z[i] - zmin) * sc) | 0]++;
+    for (let k = 0, acc = 0; k <= NBK; k++) { const c = bstart[k]; bstart[k] = acc; acc += c; }
+    const order = new Int32Array(nValid);
+    for (let i = 0; i < n; i++) if (valid[i]) order[bstart[((z[i] - zmin) * sc) | 0]++] = i;
+
+    // 2) union-find de regiões (0 = oceano/fora da área)
+    let cap = 1 << 15, nComp = 1;
+    let ufp = new Int32Array(cap), cn = new Int32Array(cap), cS = new Float64Array(cap), cMin = new Float64Array(cap);
+    let rnode = new Int32Array(cap).fill(-1), absTo = new Int32Array(cap).fill(-1), absS = new Float64Array(cap);
+    let redir = new Int32Array(cap).fill(-1), compNode = new Int32Array(cap).fill(-1);
+    const grow = () => {
+      const g = (a, fill) => { const b = new a.constructor(cap * 2); if (fill !== undefined) b.fill(fill); b.set(a); return b; };
+      ufp = g(ufp); cn = g(cn); cS = g(cS); cMin = g(cMin); rnode = g(rnode, -1); absTo = g(absTo, -1);
+      absS = g(absS); redir = g(redir, -1); compNode = g(compNode, -1); cap *= 2;
+    };
+    const newComp = (zc) => { if (nComp >= cap) grow(); const k = nComp++; ufp[k] = k; cn[k] = 0; cS[k] = 0; cMin[k] = zc; return k; };
+    const find = (x) => { while (ufp[x] !== x) { ufp[x] = ufp[ufp[x]]; x = ufp[x]; } return x; };
+
+    const nodes = [null];
+    const newNode = (leaf, base, root) => {
+      const id = nodes.length;
+      nodes.push({ id, leaf, base, top: NaN, parent: 0, children: [], root, outlet: -1, outletNb: -1, nAll: 0, SAll: 0 });
+      return id;
+    };
+    const finalize = (rt, s, parentId, c, onb) => {
+      let id = rnode[rt];
+      if (id < 0) { id = newNode(true, cMin[rt], rt); rnode[rt] = id; }
+      const N = nodes[id];
+      N.top = s; N.parent = parentId; N.outlet = c; N.outletNb = onb; N.nAll = cn[rt]; N.SAll = cS[rt];
+      compNode[rt] = id;
+      return id;
+    };
+    const isSig = (r, s) => rnode[r] >= 0 || ((s - cMin[r]) >= minDepth && (cn[r] * s - cS[r]) * A >= minVol);
+
+    const cellComp = new Int32Array(n).fill(-1);
+    const roots = new Int32Array(10), nbC = new Int32Array(8), nbR = new Int32Array(8);
+    for (let q = 0; q < nValid; q++) {
+      const c = order[q], zc = z[c], r = (c / W) | 0, col = c - r * W;
+      let nr = 0, nn = 0, boundary = r === 0 || col === 0 || r === H - 1 || col === W - 1;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const rr = r + dr, cc = col + dc;
+        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+        const j = rr * W + cc;
+        if (!valid[j]) { boundary = true; continue; }
+        const cj = cellComp[j];
+        if (cj < 0) continue;
+        const rt = find(cj);
+        nbC[nn] = j; nbR[nn++] = rt;
+        let dup = false; for (let k = 0; k < nr; k++) if (roots[k] === rt) { dup = true; break; }
+        if (!dup) roots[nr++] = rt;
+      }
+      if (boundary) { let dup = false; for (let k = 0; k < nr; k++) if (roots[k] === 0) dup = true; if (!dup) roots[nr++] = 0; }
+
+      let root;
+      if (nr === 0) root = newComp(zc);
+      else if (nr === 1) root = roots[0];
+      else {
+        // ponto de saída de cada região: vizinho mais baixo pertencente a outra região
+        const onb = (rt) => { let b = -1, bz = Infinity; for (let k = 0; k < nn; k++) if (nbR[k] !== rt && z[nbC[k]] < bz) { bz = z[nbC[k]]; b = nbC[k]; } return b; };
+        const list = []; let ocean = false;
+        for (let k = 0; k < nr; k++) if (roots[k] === 0) ocean = true; else list.push(roots[k]);
+        const outs = list.map(onb);
+        if (ocean) {
+          list.forEach((rt, k) => {
+            if (isSig(rt, zc)) finalize(rt, zc, 0, c, outs[k]);
+            else { absTo[rt] = 0; absS[rt] = zc; redir[rt] = outs[k]; }
+            ufp[rt] = 0; cn[0] += cn[rt]; cS[0] += cS[rt];
+          });
+          root = 0;
+        } else {
+          const sig = list.filter((rt) => isSig(rt, zc));
+          if (sig.length >= 2) {
+            const nr2 = newComp(zc);
+            const N = newNode(false, zc, nr2);
+            rnode[nr2] = N;
+            list.forEach((rt, k) => {
+              if (sig.includes(rt)) { const ch = finalize(rt, zc, N, c, outs[k]); nodes[N].children.push(ch); }
+              else { absTo[rt] = nr2; absS[rt] = zc; }
+              ufp[rt] = nr2; cn[nr2] += cn[rt]; cS[nr2] += cS[rt]; if (cMin[rt] < cMin[nr2]) cMin[nr2] = cMin[rt];
+            });
+            root = nr2;
+          } else {
+            let surv = sig.length ? sig[0] : list[0];
+            if (!sig.length) for (const rt of list) if (cn[rt] > cn[surv]) surv = rt;
+            for (const rt of list) {
+              if (rt === surv) continue;
+              absTo[rt] = surv; absS[rt] = zc; ufp[rt] = surv;
+              cn[surv] += cn[rt]; cS[surv] += cS[rt]; if (cMin[rt] < cMin[surv]) cMin[surv] = cMin[rt];
+            }
+            root = surv;
+          }
         }
       }
+      cellComp[c] = root; cn[root]++; cS[root] += zc;
     }
-    const cnt = new Float64Array(n0 + 1), cap = new Float64Array(n0 + 1), maxd = new Float64Array(n0 + 1);
+
+    // 3) região -> nó (com limiar de sela para micro-depressões absorvidas) ou oceano + redirecionamento
+    const rNode = new Int32Array(nComp).fill(-2), rThr = new Float64Array(nComp), rRed = new Int32Array(nComp).fill(-1);
+    const resolve = (g) => {
+      if (rNode[g] !== -2) return;
+      let cur = g, thr = -Infinity, node = 0, red = -1;
+      for (let guard = 0; guard < nComp + 2; guard++) {
+        if (compNode[cur] >= 0) { node = compNode[cur]; break; }
+        if (cur === 0) break;
+        if (absTo[cur] >= 0) {
+          if (absS[cur] > thr) thr = absS[cur];
+          if (absTo[cur] === 0) { red = redir[cur]; break; }
+          cur = absTo[cur]; continue;
+        }
+        break;
+      }
+      rNode[g] = node; rThr[g] = thr; rRed[g] = red;
+    };
+    const M = nodes.length - 1;
+    const lab0 = new Int32Array(n), thr = new Float32Array(n).fill(-Infinity);
     for (let i = 0; i < n; i++) {
-      const l = lab0[i]; if (!l) continue;
-      const d = filled[i] - z[i];
-      cnt[l]++; cap[l] += d * A; if (d > maxd[l]) maxd[l] = d;
+      if (!valid[i]) continue;
+      const g = cellComp[i]; resolve(g);
+      lab0[i] = rNode[g]; if (rNode[g] > 0) thr[i] = rThr[g];
     }
-    let ids = [];
-    for (let l = 1; l <= n0; l++) if (maxd[l] >= opt.minDepth && cap[l] >= opt.minVolume) ids.push(l);
-    ids.sort((a, b) => cap[b] - cap[a]);
-    ids = ids.slice(0, 65535);
-    const remap = new Int32Array(n0 + 1);
-    ids.forEach((l, k) => { remap[l] = k + 1; });
-    const nb = ids.length;
-    const lab = new Uint16Array(n);
-    for (let i = 0; i < n; i++) lab[i] = remap[lab0[i]];
 
-    const fl = flowFields({ filled, parent, orderList, count }, valid, lab, W, H, A, nb);
-    const { catchment, entry, entryK, downstream } = fl;
-    const topoIds = []; for (let b = 1; b <= nb; b++) topoIds.push(b);
-    topoIds.sort((a, b) => entryK[b] - entryK[a]);
-    const topo = new Int32Array(nb + 1);
-    topoIds.forEach((b, k) => { topo[b] = k; });
-
-    // agrupa células por bacia
-    const start = new Int32Array(nb + 2);
-    for (let i = 0; i < n; i++) start[lab[i] + 1]++;
-    for (let b = 1; b <= nb + 1; b++) start[b] += start[b - 1];
-    const fillp = start.slice(), cells = new Int32Array(n);
-    for (let i = 0; i < n; i++) cells[fillp[lab[i]]++] = i;
-
-    const basins = [];
-    for (let b = 1; b <= nb; b++) {
-      const s = start[b], e = start[b + 1];
-      const zs = new Float64Array(e - s);
-      let r0 = H, c0 = W, r1 = 0, c1 = 0;
-      for (let j = s; j < e; j++) {
-        const i = cells[j]; zs[j - s] = z[i];
-        const r = (i / W) | 0, c = i - r * W;
-        if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c;
+    // 4) escoamento superficial: descida mais íngreme no terreno até um mínimo; destino = nó da região
+    const rec2 = new Int32Array(n).fill(-1);
+    for (let i = 0; i < n; i++) {
+      if (!valid[i]) continue;
+      const r = (i / W) | 0, col = i - r * W;
+      let best = 0, bj = -1;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const rr = r + dr, cc = col + dc;
+        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+        const j = rr * W + cc;
+        if (!valid[j]) continue;
+        const s = (z[i] - z[j]) / (dr && dc ? Math.SQRT2 : 1);
+        if (s > best) { best = s; bj = j; }
       }
-      zs.sort();
-      const zmin = zs[0], spill = filled[cells[s]], dz = spill - zmin;
-      const npts = Math.min(opt.maxCurvePoints, Math.max(8, Math.ceil(dz / opt.step) + 1));
-      const cs = new Float64Array(zs.length + 1);
-      for (let k = 0; k < zs.length; k++) cs[k + 1] = cs[k] + zs[k];
+      rec2[i] = bj;
+    }
+    const dest = new Int32Array(n).fill(-2), stk = new Int32Array(n);
+    const destCell = (x) => {
+      let cur = x, sp = 0, res = 0;
+      for (let guard = 0; guard < 4 * n; guard++) {
+        if (dest[cur] !== -2) { res = dest[cur]; break; }
+        stk[sp++] = cur;
+        const r = rec2[cur];
+        if (r >= 0) { cur = r; continue; }
+        const g = cellComp[cur]; resolve(g);
+        if (rNode[g] > 0) { res = rNode[g]; break; }
+        if (rRed[g] < 0) { res = 0; break; }
+        cur = rRed[g];
+      }
+      for (let k = 0; k < sp; k++) dest[stk[k]] = res;
+      return res;
+    };
+    const catchD = new Float64Array(M + 1);
+    for (let i = 0; i < n; i++) if (valid[i]) catchD[destCell(i)] += A;
+    for (let id = 1; id <= M; id++) {
+      const N = nodes[id];
+      N.target = N.outletNb >= 0 ? destCell(N.outletNb) : 0;
+      if (N.target === id) N.target = 0;
+      // caminho do transbordamento: sela -> vizinho -> morro abaixo até a próxima poça (ou mínimo)
+      const path = [N.outlet];
+      let cur = N.outletNb;
+      for (let s = 0; cur >= 0 && s < n; s++) {
+        path.push(cur);
+        if (lab0[cur] > 0 && lab0[cur] !== id) break;
+        cur = rec2[cur];
+      }
+      N.spillPath = Int32Array.from(path);
+    }
+
+    // 5) renumera por capacidade (maior = #1), monta curvas cota×volume×área
+    const ownCnt = new Int32Array(M + 2);
+    for (let q = 0; q < nValid; q++) { const c = order[q]; const g = cellComp[c]; if (compNode[g] >= 0 && nodes[compNode[g]].root === g) ownCnt[compNode[g] + 1]++; }
+    for (let k = 1; k <= M + 1; k++) ownCnt[k] += ownCnt[k - 1];
+    const ownStart = ownCnt.slice(), ownZ = new Float64Array(ownCnt[M + 1]), fillp = ownCnt.slice();
+    for (let q = 0; q < nValid; q++) { const c = order[q]; const g = cellComp[c]; if (compNode[g] >= 0 && nodes[compNode[g]].root === g) ownZ[fillp[compNode[g]]++] = z[c]; }
+    const groups = Array.from({ length: M + 1 }, () => new Map());
+    const bbox = Array.from({ length: M + 1 }, () => [H, W, 0, 0]);
+    for (let i = 0; i < n; i++) {
+      const id = lab0[i]; if (id <= 0) continue;
+      const b = bbox[id], r = (i / W) | 0, col = i - r * W;
+      if (r < b[0]) b[0] = r; if (col < b[1]) b[1] = col; if (r + 1 > b[2]) b[2] = r + 1; if (col + 1 > b[3]) b[3] = col + 1;
+      if (thr[i] > -Infinity) { const m = groups[id]; const g = m.get(thr[i]) || { n: 0, S: 0 }; g.n++; g.S += z[i]; m.set(thr[i], g); }
+    }
+    // pré-ordem (pais antes dos filhos) a partir das raízes
+    const pre = [];
+    const rootsList = []; for (let id = 1; id <= M; id++) if (!nodes[id].parent) rootsList.push(id);
+    const st = rootsList.slice().reverse();
+    while (st.length) { const id = st.pop(); pre.push(id); for (const ch of nodes[id].children) st.push(ch); }
+    for (let k = pre.length - 1; k >= 0; k--) { // de baixo para cima
+      const N = nodes[pre[k]];
+      N.minZ = N.leaf ? N.base : Math.min(...N.children.map((ch) => nodes[ch].minZ));
+      N.catchSub = catchD[N.id] + N.children.reduce((s, ch) => s + nodes[ch].catchSub, 0);
+      for (const ch of N.children) { const a = bbox[N.id], b = bbox[ch]; a[0] = Math.min(a[0], b[0]); a[1] = Math.min(a[1], b[1]); a[2] = Math.max(a[2], b[2]); a[3] = Math.max(a[3], b[3]); }
+      const oz = ownZ.subarray(ownStart[N.id], ownStart[N.id + 1]);
+      const cs = new Float64Array(oz.length + 1); for (let k2 = 0; k2 < oz.length; k2++) cs[k2 + 1] = cs[k2] + oz[k2];
+      let chN = 0, chS = 0; for (const ch of N.children) { chN += nodes[ch].nAll; chS += nodes[ch].SAll; }
+      const gl = [...groups[N.id].entries()].map(([t, g]) => [t, g.n, g.S]);
+      const VA = (L) => {
+        let nv = chN, sv = chS;
+        for (const [t, gn, gs] of gl) if (t <= L) { nv += gn; sv += gs; }
+        let lo = 0, hi = oz.length; while (lo < hi) { const m = (lo + hi) >> 1; if (oz[m] < L) lo = m + 1; else hi = m; }
+        nv += lo; sv += cs[lo];
+        return [Math.max(0, A * (nv * L - sv)), A * nv];
+      };
+      const dz = N.top - N.base;
+      const npts = Math.min(maxPts, Math.max(6, Math.ceil(dz / step) + 1));
       const cz = [], cv = [], ca = [];
-      for (let q = 0; q < npts; q++) {
-        const L = zmin + (dz * q) / (npts - 1);
-        let lo = 0, hi = zs.length;
-        while (lo < hi) { const m = (lo + hi) >> 1; if (zs[m] < L) lo = m + 1; else hi = m; }
-        cz.push(L); cv.push(q === 0 ? 0 : A * (lo * L - cs[lo])); ca.push(lo * A);
+      for (let k2 = 0; k2 < npts; k2++) {
+        const L = N.base + (dz * k2) / (npts - 1);
+        const [v, a] = VA(L);
+        cz.push(L); cv.push(k2 && v < cv[k2 - 1] ? cv[k2 - 1] : v); ca.push(a);
       }
-      const ec = entry[b];
-      basins.push({
-        id: b, spill_z: spill, min_z: zmin, max_depth: dz,
-        capacity_m3: cv[cv.length - 1], max_area_m2: zs.length * A, catchment_m2: catchment[b],
-        downstream: downstream[b], topo: topo[b],
-        spill_rc: ec >= 0 ? [(ec / W) | 0, ec % W] : null,
-        bbox_rc: [r0, c0, r1 + 1, c1 + 1],
-        curve: { z: cz, v: cv, a: ca },
-      });
+      N.curve = { z: cz, v: cv, a: ca };
+      N.cap = cv[cv.length - 1];
+      N.v0 = cv[0];
+      N.band = Math.max(0, N.cap - N.v0);
     }
+    // renumeração
+    const ids = []; for (let id = 1; id <= M; id++) ids.push(id);
+    ids.sort((a, b) => nodes[b].cap - nodes[a].cap);
+    const map = new Int32Array(M + 1); ids.forEach((old, k) => { map[old] = k + 1; });
+    const lab = new Int32Array(n), destN = new Int32Array(n);
+    for (let i = 0; i < n; i++) { lab[i] = lab0[i] > 0 ? map[lab0[i]] : 0; destN[i] = valid[i] ? (dest[i] > 0 ? map[dest[i]] : 0) : 0; }
+    const basins = ids.map((old) => {
+      const N = nodes[old];
+      return {
+        id: map[old], leaf: N.leaf, parent: N.parent ? map[N.parent] : 0, children: N.children.map((c) => map[c]),
+        base_z: N.base, spill_z: N.top, min_z: N.minZ, max_depth: N.top - N.minZ,
+        capacity_m3: N.cap, v0: N.v0, band_m3: N.band, max_area_m2: N.curve.a[N.curve.a.length - 1],
+        catch_direct_m2: catchD[old], catchment_m2: N.catchSub,
+        downstream: N.target > 0 ? map[N.target] : 0,
+        spill_path: N.spillPath, bbox_rc: bbox[old], curve: N.curve,
+      };
+    });
+    const preNew = pre.map((old) => map[old]);
     return {
-      lab,
-      flow: fl.flow,
+      lab, thr, dest: destN,
       meta: {
         cell_area_m2: A,
         valid_area_m2: nValid * A,
-        outside_catchment_m2: catchment[0],
-        total_capacity_m3: basins.reduce((s, b) => s + b.capacity_m3, 0),
+        outside_catchment_m2: catchD[0],
+        total_capacity_m3: basins.reduce((s, b) => s + (b.parent ? 0 : b.capacity_m3), 0),
         basins,
+        preorder: preNew,
       },
     };
   }
 
+  /* rede de escoamento para desenho: descida mais íngreme na superfície preenchida (planos seguem a
+     árvore do Priority-Flood) e área acumulada a montante; a água para ao entrar numa poça. */
+  function flowNet(z, lab, W, H, res) {
+    const n = W * H, A = res * res, valid = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (z[i] === z[i]) valid[i] = 1;
+    const { filled, parent, orderList, count } = priorityFlood(z, valid, W, H);
+    const rec = receivers(filled, parent, valid, W, H);
+    const acc = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (valid[i]) acc[i] = A;
+    for (let k = count - 1; k >= 0; k--) { const i = orderList[k], r = rec[i]; if (r >= 0 && !lab[i]) acc[r] += acc[i]; }
+    return { rec, acc };
+  }
+
+  /* ======================================================================
+     SIMULAÇÃO fill-spill-merge para uma lâmina de chuva efetiva (m)
+     ====================================================================== */
+  function simulate(meta, depth) {
+    const B = meta.basins, M = B.length;
+    const byId = meta._byId || (meta._byId = (() => { const a = new Array(M + 1); for (const b of B) a[b.id] = b; return a; })());
+    const pending = new Float64Array(M + 1), stored = new Float64Array(M + 1), spill = new Float64Array(M + 1);
+    const full = new Uint8Array(M + 1), fullCh = new Int32Array(M + 1);
+    let lost = depth * meta.outside_catchment_m2;
+    const stack = [];
+    for (const b of B) { pending[b.id] = depth * b.catch_direct_m2; if (pending[b.id] > 0) stack.push(b.id); }
+    const allFull = (P) => fullCh[P] === byId[P].children.length;
+    const firstNonFull = (P) => { for (const c of byId[P].children) if (!full[c]) return c; return 0; };
+    const childUnder = (P, T) => { while (T > 0 && byId[T].parent !== P) T = byId[T].parent; return T; };
+    const put = (id, w) => { pending[id] += w; stack.push(id); };
+    let guard = 0;
+    while (stack.length && guard++ < 200 * M + 10000) {
+      const X = stack.pop();
+      let w = pending[X];
+      if (!(w > 0)) continue;
+      pending[X] = 0;
+      const bx = byId[X];
+      if (!bx.leaf && !allFull(X)) { put(firstNonFull(X), w); continue; }
+      const take = Math.min(w, bx.band_m3 - stored[X]);
+      if (take > 0) { stored[X] += take; w -= take; }
+      if (!full[X] && stored[X] >= bx.band_m3 - 1e-9) { full[X] = 1; if (bx.parent) fullCh[bx.parent]++; }
+      if (w <= 1e-12) continue;
+      const P = bx.parent;
+      if (P) {
+        if (allFull(P)) { put(P, w); continue; }
+        spill[X] += w;
+        const T = bx.downstream, S = T ? childUnder(P, T) : 0;
+        if (S && !full[S]) put(T, w); else put(firstNonFull(P), w);
+      } else {
+        spill[X] += w;
+        if (bx.downstream) put(bx.downstream, w); else lost += w;
+      }
+    }
+    // níveis: próprio (se o nó tem água "solta") e efetivo (o do ancestral que já uniu os filhos)
+    const level = new Float64Array(M + 1).fill(NaN), sub = new Float64Array(M + 1);
+    for (const b of B) {
+      const id = b.id;
+      if (b.leaf) { if (stored[id] > 0) level[id] = levelOf(b.curve, stored[id]); }
+      else if (allFull(id)) level[id] = levelOf(b.curve, b.v0 + stored[id]);
+    }
+    const eff = new Float64Array(M + 1).fill(NaN);
+    for (const id of meta.preorder) { const P = byId[id].parent; eff[id] = P && allFull(P) ? eff[P] : level[id]; }
+    for (let k = meta.preorder.length - 1; k >= 0; k--) {
+      const id = meta.preorder[k]; const b = byId[id];
+      sub[id] = stored[id] + (b.leaf ? 0 : b.children.reduce((s, c) => s + sub[c], 0));
+      if (!b.leaf && allFull(id)) sub[id] = b.v0 + stored[id];
+    }
+    let totStored = 0, nFull = 0, nWet = 0;
+    for (const b of B) {
+      totStored += stored[b.id];
+      if (spill[b.id] > 0) nFull++;
+      const P = b.parent;
+      if (level[b.id] === level[b.id] && !(P && allFull(P))) nWet++;
+    }
+    return { stored: sub, band: stored, level: eff, own: level, overflow: spill, totStored, lost, full: nFull, wet: nWet, mergedUp: (id) => { const P = byId[id].parent; return !!(P && allFull(P)); } };
+  }
+  function levelOf(curve, v) {
+    const V = curve.v, Z = curve.z;
+    if (v <= V[0]) return Z[0];
+    if (v >= V[V.length - 1]) return Z[Z.length - 1];
+    let lo = 0, hi = V.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (V[m] <= v) lo = m; else hi = m; }
+    return Z[lo] + ((v - V[lo]) / (V[hi] - V[lo] || 1)) * (Z[hi] - Z[lo]);
+  }
+
   /**
-   * files: { dtm: File, dsm?: File, ortho?: File }
+   * files: { dtm: File, dsm?: File, cmp?: File, ortho?: File }
    * opt: { res, minDepth, minVolume, step, maxCurvePoints, name }
    */
   async function build(files, opt, progress) {
@@ -382,8 +587,9 @@ const Hydro = (() => {
     await say('Lendo cabeçalhos…');
     const dtmI = await GeoTIFF.open(files.dtm);
     checkDEM(dtmI, 'MDT');
-    const dsmI = files.dsm ? await GeoTIFF.open(files.dsm) : null;
-    if (dsmI) { checkDEM(dsmI, 'MDS'); checkCRS(dsmI, dtmI, 'MDS'); }
+    const extra = [];
+    if (files.dsm) { const i = await GeoTIFF.open(files.dsm); checkDEM(i, 'MDS'); checkCRS(i, dtmI, 'MDS'); extra.push(['mds', 'Superfície real (MDS)', i]); }
+    if (files.cmp) { const i = await GeoTIFF.open(files.cmp); checkDEM(i, 'MDT de comparação'); checkCRS(i, dtmI, 'MDT de comparação'); extra.push(['cmp', 'Comparação (2º MDT)', i]); }
     const orthoI = files.ortho ? await GeoTIFF.open(files.ortho) : null;
     if (orthoI) checkCRS(orthoI, dtmI, 'Ortomosaico');
 
@@ -396,22 +602,22 @@ const Hydro = (() => {
 
     const project = {
       name: opt.name || files.dtm.name.replace(/[-_ ]?(dtm|mdt).*$/i, '') || 'Projeto',
-      version: 1,
-      grid: { width: W, height: H, res, crs, bounds: [grid.left, grid.bottom, grid.right, grid.top] },
+      version: 2,
+      grid: { width: W, height: H, res, crs, epsg: dtmI.epsg || null, bounds: [grid.left, grid.bottom, grid.right, grid.top] },
       layers: {},
       ortho: null,
     };
     const layers = {};
-    const surf = [['mdt', 'Terreno natural (MDT)', dtmI]];
-    if (dsmI) surf.push(['mds', 'Superfície real (MDS)', dsmI]);
-    for (const [key, label, info] of surf) {
+    for (const [key, label, info] of [['mdt', 'Terreno natural (MDT)', dtmI], ...extra]) {
       const tag = key.toUpperCase();
       const z = await resampleDEM(info, grid, say, tag);
-      await say(`${tag}: preenchendo depressões e calculando bacias…`);
+      await say(`${tag}: montando a hierarquia de depressões…`);
       const t0 = performance.now();
       const r = analyse(z, W, H, res, opt);
-      console.log(`${tag}: ${r.meta.basins.length} bacias em ${(performance.now() - t0).toFixed(0)} ms`);
-      layers[key] = { meta: r.meta, W, H, z, lab: r.lab, flow: r.flow };
+      await say(`${tag}: traçando os caminhos da água…`);
+      const flow = flowNet(z, r.lab, W, H, res);
+      console.log(`${tag}: ${r.meta.basins.length} nós em ${(performance.now() - t0).toFixed(0)} ms`);
+      layers[key] = { meta: r.meta, W, H, z, lab: r.lab, thr: r.thr, dest: r.dest, flow };
       project.layers[key] = { label };
     }
     let ortho = null;
@@ -424,5 +630,11 @@ const Hydro = (() => {
     return { project, layers, ortho };
   }
 
-  return { build, flowFor };
+  /* para projetos já processados em Python: refaz a análise a partir do heightmap */
+  function analyseGrid(z, W, H, res, opt) {
+    const r = analyse(z, W, H, res, opt);
+    return { ...r, flow: flowNet(z, r.lab, W, H, res) };
+  }
+
+  return { build, analyseGrid, simulate, levelOf };
 })();

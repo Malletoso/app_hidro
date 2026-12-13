@@ -7,13 +7,16 @@ preprocess/
   requirements.txt
 app/
   index.html, app.js     app web (Canvas2D, sem dependências)
+  hydro.js               motor: hierarquia de depressões, escoamento, simulação
+  extras.js              chuva IDF, comparação antes/depois, exportações e animação
+  tiff.js                leitor de GeoTIFF
   data/<projeto>/        saída do pré-processamento (data/demo = exemplo sintético)
 ```
 
 ## Jeito mais simples: direto no app
 
 Abra o app (seção 2 abaixo) e clique em **Novo projeto (MDT, MDS e ortomosaico)…**, ou arraste os
-três `.tif` para a janela. O processamento roda no próprio navegador (nada é enviado para a internet)
+três `.tif` para a janela (opcionalmente um **2º MDT**, de outra data, para comparar antes/depois). O processamento roda no próprio navegador (nada é enviado para a internet)
 e leva poucos segundos. MDT e MDS precisam ser GeoTIFF de uma banda com cotas em metros
 ("raw"/float32), não o relevo colorido.
 
@@ -44,27 +47,52 @@ python -m http.server 8765 --directory app
 Abra `http://localhost:8765/?p=data/meu_projeto` (sem `?p=` abre `data/demo`).
 Sem servidor, abra `app/index.html` direto e use **Abrir pasta…** para escolher a pasta do projeto.
 
-## Modelo
+## Modelo (fill-spill-merge)
 
-1. Priority-Flood (Barnes 2014) em cada superfície, guardando a árvore de inundação.
-2. Bacias = componentes 8-conectados de (preenchido − original) > 0.
-3. A árvore de inundação define para onde cada célula drena: dá a **área de contribuição** de cada bacia
-   e a **bacia de jusante** para onde ela extravasa.
-4. No app, a carga hídrica (mm × C × área de contribuição) entra em cada bacia, de montante para jusante;
-   o que passa da capacidade extravasa para a bacia de jusante ou sai da área. O nível vem da curva
-   cota×volume, e os pixels abaixo do nível são pintados pela lâmina.
+1. As células são varridas da mais baixa para a mais alta (union-find). Cada mínimo local abre uma
+   poça; quando duas poças se encontram numa sela, cada uma vira um nó "cheio até a sela" e nasce uma
+   poça composta acima dela (**hierarquia de depressões**, como no richdem / Barnes 2020). Poças que
+   alcançam a borda da área extravasam para fora. Micro-depressões abaixo de `min-depth`/`min-volume`
+   são absorvidas (a água passa por elas).
+2. Cada célula escoa pela maior declividade até um fundo de poça: isso dá a **área de contribuição** de
+   cada poça. O transbordamento de uma poça cheia segue morro abaixo a partir da sela até a próxima poça.
+3. Para uma chuva (mm × C), cada poça recebe a água da sua área; cheia, o excedente vai para a vizinha
+   (se ela ainda tem espaço) ou, quando as duas estão cheias, as duas se unem e passam a subir juntas.
+   Assim, poços internos enchem separadamente e só depois formam um lago único.
+4. O nível de cada poça vem da curva cota×volume, e os pixels abaixo do nível são pintados pela lâmina.
+
+O pré-processamento em Python continua gerando a grade e o ortomosaico; a hierarquia é montada no app
+a partir do `heightmap` (os `labels_*.png` antigos são ignorados).
 
 ### Caminhos da água
 
-A direção de escoamento de cada célula é a descida mais íngreme sobre a superfície preenchida
-(em áreas planas, inclusive o fundo das depressões preenchidas, segue a ordem do Priority-Flood).
-O app desenha:
-
-- **linhas azuis** — rede de escoamento até as poças (células com área drenada acima do limiar
-  "Detalhe da rede"), continuando dentro da poça até a lâmina d'água atual;
+- **linhas azuis** — rede de escoamento até as poças (área drenada acima do limiar "Detalhe da rede"),
+  continuando dentro da poça até a lâmina d'água atual; as setas indicam o sentido;
 - **linhas laranja** — caminho de transbordamento de cada poça cheia até a próxima (ou para fora);
-- **área amarela** — ao clicar numa poça, a área que escoa para ela.
+- **área amarela** — ao clicar numa poça, a área que escoa para ela (inclui as sub-poças).
 
-Limitações conhecidas da V1: depressões aninhadas usam um nível único para a bacia composta (os poços
-internos não enchem separadamente); sem tempo, infiltração variável nem dinâmica de escoamento; no MDS,
-copas de árvore viram superfícies sólidas (podem criar "poças" falsas sobre a vegetação).
+### Chuva de projeto (IDF)
+
+Em *Carga hídrica → Chuva de projeto*, escolha a forma da equação (geral `i = K·T^a/(t+b)^c` ou a do
+DAEE-SP), o período de retorno e a duração; o app calcula `P = i·t` e aplica. Vem um exemplo da
+equação de São Paulo (Mirante de Santana); para outros locais use a equação do DAEE para o município
+ou os parâmetros do Plúvio (UFV). Como o modelo não tem tempo, a chuva do evento entra de uma vez;
+use o coeficiente C para descontar a infiltração.
+
+### Comparação antes/depois
+
+Com duas superfícies (MDT × MDS, ou MDT × 2º MDT de outra data) o painel *Comparação* mostra, para a
+mesma chuva, volume retido, área alagada e lâmina máxima de cada uma, e pinta no mapa a diferença de
+lâmina ou a diferença de cota (Δz, com volumes de aterro/assoreamento e de corte/erosão). Os dois MDTs
+são reamostrados na mesma grade; precisam estar no mesmo CRS e bem alinhados (erros de
+georreferenciamento aparecem como Δz falso).
+
+### Exportar
+
+- **Lâmina GeoTIFF** — float32, metros, nodata −9999, com CRS; abre direto no QGIS/ArcGIS.
+- **Poças CSV** — cotas de fundo e de transbordamento, capacidade, contribuição, situação atual (`;`, vírgula decimal).
+- **Imagem PNG** — o mapa como está, com legenda da chuva.
+- **GIF / vídeo** — anima a chuva de 0 até o valor atual (WebM via WebCodecs; MP4 quando o navegador grava).
+
+Limitações: sem tempo, infiltração variável nem dinâmica de escoamento (V2: simulação de águas rasas);
+no MDS, copas de árvore viram superfícies sólidas (podem criar "poças" falsas sobre a vegetação).
