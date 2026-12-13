@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Empoçamento — simulação bathtub (V1)</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1d2430; --muted: #667085; --line: #e3e6ea;
+    --accent: #1f6fd1; --accent-soft: #e6f0fb; --warn: #b54708;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  body { display: grid; grid-template-columns: 330px 1fr; grid-template-rows: 100%; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 16px 18px 24px; }
+  h1 { font-size: 16px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  section { border-top: 1px solid var(--line); padding: 14px 0 4px; }
+  section > h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { flex: 1; border: 0; background: transparent; padding: 8px 6px; font: inherit; font-size: 13px; cursor: pointer; color: var(--ink); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .seg button:disabled { color: #b8bec7; cursor: not-allowed; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+  .row label { flex: 1; color: var(--muted); font-size: 13px; }
+  input[type=number] { width: 92px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; text-align: right; }
+  select { padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: #fff; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+  .equiv { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  dl.stats { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin: 0; font-size: 13px; }
+  dl.stats dt { color: var(--muted); }
+  dl.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 550; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 4px 0 10px; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; }
+  table.top { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  table.top th { text-align: right; color: var(--muted); font-weight: 500; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+  table.top th:first-child, table.top td:first-child { text-align: left; }
+  table.top td { text-align: right; padding: 4px; border-bottom: 1px solid #f0f1f3; }
+  table.top tr.click { cursor: pointer; }
+  table.top tr.click:hover td { background: var(--accent-soft); }
+  .tag { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; background: #fdecdc; color: var(--warn); }
+  main { position: relative; overflow: hidden; background: #2a2f36; cursor: grab; }
+  main.drag { cursor: grabbing; }
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #stage canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #water { image-rendering: pixelated; }
+  #tip { position: absolute; pointer-events: none; background: rgba(20,24,30,.88); color: #fff; font-size: 12px; padding: 6px 8px; border-radius: 6px; white-space: nowrap; display: none; font-variant-numeric: tabular-nums; }
+  #legend { position: absolute; right: 14px; bottom: 14px; background: rgba(255,255,255,.94); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #legend canvas { display: block; width: 180px; height: 10px; border-radius: 2px; margin: 4px 0 2px; }
+  #legend .ticks { display: flex; justify-content: space-between; color: var(--muted); }
+  #zoombtns { position: absolute; right: 14px; top: 14px; display: flex; flex-direction: column; gap: 4px; }
+  #zoombtns button { width: 32px; height: 32px; border: 0; border-radius: 6px; background: rgba(255,255,255,.94); font-size: 16px; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #e8ebef; text-align: center; padding: 24px; }
+  #overlay .box { background: rgba(0,0,0,.35); padding: 22px 26px; border-radius: 10px; max-width: 520px; }
+  #overlay code { background: rgba(255,255,255,.12); padding: 1px 5px; border-radius: 4px; }
+  .btn { display: inline-block; margin-top: 12px; padding: 8px 14px; border-radius: 7px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  button.btn { border: 0; font: inherit; font-weight: 600; }
+  .btn:disabled { background: #b8c7dc; cursor: not-allowed; }
+  .btn.wide { display: block; width: 100%; text-align: center; margin-top: 8px; font-size: 13px; }
+  .btn.ghost { background: #fff; color: var(--accent); border: 1px solid #c9d8ec; }
+  .btn.small { margin: 0; padding: 5px 10px; font-size: 12px; }
+  .modal { position: fixed; inset: 0; background: rgba(20,24,30,.55); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal .card { background: #fff; border-radius: 12px; padding: 20px 22px; width: min(560px, 94vw); box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+  .modal h3 { margin: 0 0 6px; font-size: 16px; }
+  .frow { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #f0f1f3; }
+  .frow > div { flex: 1; min-width: 0; }
+  .fname { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fname.set { color: var(--ink); }
+  .req, .opt { font-size: 11px; color: var(--muted); }
+  .req { color: var(--warn); }
+  .x { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 0 4px; }
+  .npmsg { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--accent); }
+  .npmsg.err { color: #b42318; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .actions .btn { margin: 0; }
+  input[type=text] { padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  body.dropping::after { content: "Solte os arquivos .tif"; position: fixed; inset: 10px; border: 3px dashed var(--accent); border-radius: 14px;
+    background: rgba(31,111,209,.12); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 600; color: var(--accent); z-index: 20; pointer-events: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<aside>
+  <h1 id="projName">Empoçamento</h1>
+  <div class="sub" id="projInfo">Simulação bathtub (fill &amp; spill) — V1</div>
+
+  <section>
+    <h2>Superfície</h2>
+    <div class="seg" id="layerSeg">
+      <button data-layer="mdt">Terreno natural (MDT)</button>
+      <button data-layer="mds">Superfície real (MDS)</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label for="bgSel">Fundo</label>
+      <select id="bgSel">
+        <option value="ortho">Ortomosaico</option>
+        <option value="hill">Relevo sombreado</option>
+        <option value="none">Nenhum</option>
+      </select>
+    </div>
+  </section>
+
+  <section>
+    <h2>Carga hídrica</h2>
+    <div class="seg" id="unitSeg" style="margin-bottom:10px">
+      <button data-unit="mm" class="on">Chuva (mm)</button>
+      <button data-unit="m3">Volume (m³)</button>
+    </div>
+    <div class="big"><span id="loadVal">0</span><small id="loadUnit">mm</small></div>
+    <div class="equiv" id="loadEquiv">&nbsp;</div>
+    <input type="range" id="slider" min="0" max="1000" value="0" step="1">
+    <div class="row">
+      <label for="loadInput">Valor exato</label>
+      <input type="number" id="loadInput" min="0" step="any" value="0">
+    </div>
+    <div class="row">
+      <label for="maxInput">Máximo do slider</label>
+      <input type="number" id="maxInput" min="0" step="any">
+    </div>
+    <div class="row">
+      <label for="cInput" title="Fração da chuva que vira escoamento (1 = solo impermeável)">Coef. de escoamento C</label>
+      <input type="number" id="cInput" min="0" max="1" step="0.05" value="1">
+    </div>
+  </section>
+
+  <section>
+    <h2>Resultado</h2>
+    <dl class="stats">
+      <dt>Volume aplicado</dt><dd id="sApplied">—</dd>
+      <dt>Retido nas bacias</dt><dd id="sStored">—</dd>
+      <dt>Escoou para fora da área</dt><dd id="sLost">—</dd>
+      <dt>Área alagada</dt><dd id="sArea">—</dd>
+      <dt>Lâmina máxima</dt><dd id="sDepth">—</dd>
+      <dt>Bacias com água / cheias</dt><dd id="sBasins">—</dd>
+    </dl>
+    <div class="note">Uso da capacidade total de armazenamento</div>
+    <div class="bar"><div id="capBar"></div></div>
+  </section>
+
+  <section>
+    <h2>Maiores acúmulos</h2>
+    <table class="top">
+      <thead><tr><th>Bacia</th><th>Volume m³</th><th>Lâmina m</th><th>Área m²</th></tr></thead>
+      <tbody id="topBody"></tbody>
+    </table>
+    <div class="note">Clique numa linha para centralizar.</div>
+  </section>
+
+  <section>
+    <h2>Visualização</h2>
+    <div class="row">
+      <label for="dmaxSel">Escala de lâmina</label>
+      <select id="dmaxSel">
+        <option value="0.1">0–10 cm</option>
+        <option value="0.25">0–25 cm</option>
+        <option value="0.5" selected>0–50 cm</option>
+        <option value="1">0–1 m</option>
+        <option value="2">0–2 m</option>
+        <option value="5">0–5 m</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="alphaInput">Opacidade da água</label>
+      <input type="range" id="alphaInput" min="0.2" max="1" step="0.05" value="0.85" style="width:120px">
+    </div>
+  </section>
+
+  <section>
+    <h2>Projeto</h2>
+    <button class="btn wide" id="btnNew">Novo projeto (MDT, MDS e ortomosaico)…</button>
+    <label class="btn ghost wide" for="dirInput">Abrir pasta já processada…</label>
+    <div class="note">Dica: arraste os arquivos .tif para qualquer lugar da janela.</div>
+  </section>
+  <div class="note">Modelo estático: cada bacia recebe a chuva da sua área de contribuição; o excedente
+    extravasa para a bacia de jusante ou sai da área. Não há tempo, infiltração variável nem dinâmica de fluxo.</div>
+</aside>
+
+<main id="main">
+  <div id="stage">
+    <canvas id="bg"></canvas>
+    <canvas id="water"></canvas>
+  </div>
+  <div id="tip"></div>
+  <div id="zoombtns">
+    <button id="zIn" title="Aproximar">+</button>
+    <button id="zOut" title="Afastar">−</button>
+    <button id="zFit" title="Enquadrar">⤢</button>
+  </div>
+  <div id="legend" class="hidden">
+    Lâmina d'água
+    <canvas id="legendRamp" width="180" height="10"></canvas>
+    <div class="ticks"><span>0</span><span id="legMid"></span><span id="legMax"></span></div>
+  </div>
+  <div id="overlay">
+    <div class="box" id="overlayBox">Carregando…</div>
+  </div>
+</main>
+
+<div id="newProj" class="modal hidden">
+  <div class="card">
+    <h3>Novo projeto a partir de GeoTIFFs</h3>
+    <div class="note" style="margin:0 0 12px">Escolha os arquivos ou arraste-os para esta janela. O processamento roda
+      no seu computador; nada é enviado para a internet.</div>
+    <div class="frow">
+      <div><b>MDT</b> <span class="req">obrigatório</span><div class="fname" id="nf_dtm"></div></div>
+      <label class="btn ghost small" for="nfi_dtm">Escolher…</label><button class="x" id="nfx_dtm" title="Remover">×</button>
+      <input type="file" id="nfi_dtm" accept=".tif,.tiff" class="hidden">
+    </div>
+    <div class="frow">
+      <div><b>MDS</b> <span class="opt">opcional</span><div class="fname" id="nf_dsm"></div></div>
+      <label class="btn ghost small" for="nfi_dsm">Escolher…</label><button class="x" id="nfx_dsm" title="Remover">×</button>
+      <input type="file" id="nfi_dsm" accept=".tif,.tiff" class="hidden">
+    </div>
+    <div class="frow">
+      <div><b>Ortomosaico</b> <span class="opt">opcional</span><div class="fname" id="nf_ortho"></div></div>
+      <label class="btn ghost small" for="nfi_ortho">Escolher…</label><button class="x" id="nfx_ortho" title="Remover">×</button>
+      <input type="file" id="nfi_ortho" accept=".tif,.tiff" class="hidden">
+    </div>
+    <div class="row"><label for="npName">Nome do projeto</label><input type="text" id="npName" style="width:200px"></div>
+    <div class="row">
+      <label for="npRes">Resolução da grade de simulação</label>
+      <select id="npRes">
+        <option value="0.25" selected>0,25 m/px</option>
+        <option value="0.5">0,5 m/px</option>
+        <option value="1">1 m/px</option>
+      </select>
+    </div>
+    <div class="row"><label for="npMinDepth" title="Depressões mais rasas que isso são ignoradas (a água passa por elas)">Profundidade mínima de bacia (m)</label>
+      <input type="number" id="npMinDepth" value="0.02" step="0.01" min="0"></div>
+    <div class="row"><label for="npMinVol">Volume mínimo de bacia (m³)</label>
+      <input type="number" id="npMinVol" value="0.05" step="0.05" min="0"></div>
+    <div id="npMsg" class="npmsg"></div>
+    <div class="actions">
+      <button class="btn ghost" id="npCancel">Cancelar</button>
+      <button class="btn" id="npGo" disabled>Processar</button>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="dirInput" webkitdirectory directory multiple class="hidden">
+<script src="tiff.js"></script>
+<script src="hydro.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

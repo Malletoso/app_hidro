@@ -1,0 +1,14 @@
+# dados brutos do drone (grandes e privados)
+img1/
+*.tif
+*.tiff
+
+# projetos processados de levantamentos reais (só o demo sintético vai para o GitHub)
+app/data/*
+!app/data/demo/
+
+# ambiente local
+.claude/
+__pycache__/
+*.pyc
+desktop.ini

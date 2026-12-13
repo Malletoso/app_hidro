@@ -1,0 +1,44 @@
+{
+ "name": "Demo sintético",
+ "version": 1,
+ "grid": {
+  "width": 440,
+  "height": 320,
+  "res": 0.5,
+  "crs": "EPSG:31983",
+  "transform": [
+   0.5,
+   0.0,
+   330000.0,
+   0.0,
+   -0.5,
+   7395000.0
+  ],
+  "bounds": [
+   330000.0,
+   7394840.0,
+   330220.0,
+   7395000.0
+  ]
+ },
+ "layers": {
+  "mdt": {
+   "label": "Terreno natural (MDT)",
+   "heightmap": "heightmap_mdt.png",
+   "labels": "labels_mdt.png",
+   "basins": "basins_mdt.json"
+  },
+  "mds": {
+   "label": "Superfície real (MDS)",
+   "heightmap": "heightmap_mds.png",
+   "labels": "labels_mds.png",
+   "basins": "basins_mds.json"
+  }
+ },
+ "ortho": {
+  "file": "ortho.png",
+  "width": 1760,
+  "height": 1280,
+  "res": 0.125
+ }
+}
