@@ -462,6 +462,38 @@ function flowThreshold(lyr) {
   return tMax * Math.pow(tMin / tMax, state.flowDetail / 100);
 }
 const cx = (i, W) => (i % W) + 0.5, cy = (i, W) => Math.floor(i / W) + 0.5;
+const lineWidth = (b) => 0.5 + 0.35 * b;        // em pixels da grade
+const arrowSize = (w) => 1.9 + 1.6 * w;
+
+/* setas ao longo de uma linha (lista de células), apontando para jusante */
+function addArrows(path, pts, W, size, spacing = 14) {
+  const n = pts.length;
+  if (n < 3) return;
+  const X = (j) => cx(pts[j], W), Y = (j) => cy(pts[j], W);
+  let total = 0;
+  for (let j = 1; j < n; j++) total += Math.hypot(X(j) - X(j - 1), Y(j) - Y(j - 1));
+  if (total < 2.5) return;
+  let next = Math.min(spacing * 0.5, total * 0.5), run = 0;
+  for (let j = 1; j < n; j++) {
+    const len = Math.hypot(X(j) - X(j - 1), Y(j) - Y(j - 1));
+    while (next <= run + len) {
+      const t = (next - run) / len;
+      const x = X(j - 1) + t * (X(j) - X(j - 1)), y = Y(j - 1) + t * (Y(j) - Y(j - 1));
+      // direção suavizada (alguns passos antes e depois) para não "tremer" nos degraus da grade
+      const a = Math.max(0, j - 3), b = Math.min(n - 1, j + 2);
+      let dx = X(b) - X(a), dy = Y(b) - Y(a);
+      const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+      const h = size * 0.55, wb = size * 0.45;
+      path.moveTo(x + dx * h, y + dy * h);
+      path.lineTo(x - dx * h - dy * wb, y - dy * h + dx * wb);
+      path.lineTo(x - dx * h * 0.45, y - dy * h * 0.45);
+      path.lineTo(x - dx * h + dy * wb, y - dy * h - dx * wb);
+      path.closePath();
+      next += spacing;
+    }
+    run += len;
+  }
+}
 
 function buildNetwork(lyr) {
   const T = flowThreshold(lyr);
@@ -471,23 +503,27 @@ function buildNetwork(lyr) {
   for (let i = 0; i < n; i++) if (!lab[i] && acc[i] >= T) isCh[i] = 1;
   for (let i = 0; i < n; i++) if (isCh[i]) { const r = rec[i]; if (r >= 0 && isCh[r] && up[r] < 2) up[r]++; }
   const NB = 7, paths = Array.from({ length: NB }, () => new Path2D()), ends = new Set();
+  const arrows = Array.from({ length: NB }, () => new Path2D());
   for (let s = 0; s < n; s++) {
     if (!isCh[s] || up[s] === 1) continue; // começa em nascentes (0) e confluências (2)
     let c = s, last = s;
-    const p = new Path2D();
-    p.moveTo(cx(s, W), cy(s, W));
+    const pts = [s];
     for (;;) {
       const r = rec[c];
       if (r < 0) break;
-      p.lineTo(cx(r, W), cy(r, W));
+      pts.push(r);
       if (lab[r] > 0) { ends.add(r); break; }
       if (!isCh[r] || up[r] >= 2) break;
       c = last = r;
     }
     const k = Math.min(NB - 1, Math.floor(Math.log2(acc[last] / T + 1)));
+    const p = new Path2D();
+    p.moveTo(cx(s, W), cy(s, W));
+    for (let j = 1; j < pts.length; j++) p.lineTo(cx(pts[j], W), cy(pts[j], W));
     paths[k].addPath(p);
+    addArrows(arrows[k], pts, W, arrowSize(lineWidth(k)));
   }
-  net = { lyr, T, paths, ends: [...ends] };
+  net = { lyr, T, paths, arrows, ends: [...ends] };
   return net;
 }
 
@@ -529,7 +565,10 @@ function buildFlowDynamic(lyr) {
     for (let k = 1; k < sp.length; k++) p.lineTo(cx(sp[k], W), cy(sp[k], W));
     const endCell = sp[sp.length - 1];
     if (lyr.lab[endCell] > 0) descendInto(lyr, endCell, p);
-    spills.push({ p, w: 0.7 + 0.45 * Math.log10(1 + over) });
+    const w = 0.7 + 0.45 * Math.log10(1 + over);
+    const ar = new Path2D();
+    addArrows(ar, Array.from(sp), W, arrowSize(w), 12);
+    spills.push({ p, w, ar });
   }
   dyn = { inner, spills };
 }
@@ -545,15 +584,20 @@ function drawFlow() {
   ctx.setTransform(k, 0, 0, k, 0, 0);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   const nw = net;
-  const widthOf = (b) => 0.5 + 0.35 * b;
   const dash = state.flowAnim ? [1.4, 1.1] : [];
   const stroke = (p, w, core) => {
     ctx.setLineDash([]); ctx.strokeStyle = FLOW_EDGE; ctx.lineWidth = w + 0.45; ctx.stroke(p);
     ctx.setLineDash(dash); ctx.lineDashOffset = -state.flowPhase; ctx.strokeStyle = core; ctx.lineWidth = w; ctx.stroke(p);
   };
-  nw.paths.forEach((p, b) => stroke(p, widthOf(b), FLOW_CORE));
+  const arrows = (p, core) => {
+    ctx.setLineDash([]); ctx.strokeStyle = FLOW_EDGE; ctx.lineWidth = 0.35; ctx.stroke(p);
+    ctx.fillStyle = core; ctx.fill(p);
+  };
+  nw.paths.forEach((p, b) => stroke(p, lineWidth(b), FLOW_CORE));
   stroke(dyn.inner, 0.45, FLOW_CORE);
   for (const s of dyn.spills) stroke(s.p, s.w, SPILL_CORE);
+  nw.arrows.forEach((p) => arrows(p, FLOW_CORE));
+  for (const s of dyn.spills) arrows(s.ar, SPILL_CORE);
 }
 
 function flowLoop(t) {
