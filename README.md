@@ -76,7 +76,20 @@ até 5 m do carreador; com o MFD a linha segue o carreador. As linhas seguem a v
 
 Precisão: o app só enxerga o relevo do MDT. Sulcos que não aparecem no modelo (poucos centímetros, ou
 alisados na geração do MDT) não guiam a água, e o efeito de compactação/rugosidade do solo exposto não
-entra no traçado das linhas.
+entra no traçado das linhas. Para esses casos use as ferramentas abaixo.
+
+### Ferramentas
+
+- **Perfil transversal**: clique em dois pontos (A e B) do mapa. O gráfico mostra as cotas do MDT, do MDS
+  (e do 2º MDT, se houver), a lâmina d'água da simulação e o maior rebaixo em relação à reta A–B (a
+  profundidade do sulco ou vala atravessada). Passe o mouse no gráfico para ler as cotas ponto a ponto.
+- **Desenhar carreador**: clique ao longo de um carreador, estrada, vala ou canaleta e conclua com duplo
+  clique ou Enter. O terreno é rebaixado ao longo da linha (profundidade e largura escolhidas), com fundo
+  sempre descendo da ponta mais alta para a mais baixa ("stream burning"), e toda a análise — poças, linhas,
+  áreas de contribuição — é refeita. As linhas ficam salvas no navegador para aquele projeto e podem ser
+  removidas a qualquer momento; o perfil mostra o terreno original tracejado.
+- **Grade de 0,10 m** no "Novo projeto": mais detalhe para sulcos e trilhas de roda (recomendado para áreas
+  até ~2 ha; leva alguns segundos a mais por camada).
 
 - **linhas azuis** — rede de escoamento até as poças (área drenada acima do limiar "Detalhe da rede"),
   continuando dentro da poça até a lâmina d'água atual; as setas indicam o sentido;

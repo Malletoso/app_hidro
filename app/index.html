@@ -97,6 +97,15 @@
   table.cmp td:first-child { color: var(--muted); }
   .btns2 { display: flex; flex-wrap: wrap; gap: 6px; }
   #cmpLegend { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+  #toolsSvg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  main.tooling { cursor: crosshair; }
+  #profilePanel { position: absolute; left: 14px; bottom: 14px; background: rgba(255,255,255,.97); border-radius: 8px; padding: 8px 10px; box-shadow: 0 1px 6px rgba(0,0,0,.3); max-width: calc(100% - 240px); }
+  #profilePanel .phead { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  #profilePanel .phead span { color: var(--muted); flex: 1; }
+  #profCv { display: block; width: 560px; max-width: 100%; height: 200px; cursor: crosshair; }
+  .bl { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 0; border-bottom: 1px solid #f0f1f3; }
+  .bl span { flex: 1; }
+  .btn.on { background: var(--accent); color: #fff; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -226,6 +235,21 @@
   </section>
 
   <section>
+    <h2>Ferramentas</h2>
+    <div class="btns2">
+      <button class="btn ghost small" id="toolProfile" title="Clique em dois pontos do mapa para ver o perfil do terreno entre eles">Perfil transversal</button>
+      <button class="btn ghost small" id="toolBurn" title="Desenhe carreadores, estradas, valas ou canaletas por onde a água deve correr">Desenhar carreador</button>
+    </div>
+    <div class="note" id="toolHelp"></div>
+    <div id="burnOpts" class="hidden">
+      <div class="row"><label for="burnDepth" title="Quanto o canal é rebaixado em relação ao terreno">Profundidade do canal (cm)</label><input type="number" id="burnDepth" value="15" min="1" max="200" step="1"></div>
+      <div class="row"><label for="burnWidth">Largura (m)</label><input type="number" id="burnWidth" value="0.5" min="0.1" max="10" step="0.1"></div>
+      <div class="btns2"><button class="btn small" id="burnFinish">Concluir linha</button><button class="btn ghost small" id="burnCancel">Cancelar</button></div>
+    </div>
+    <div id="burnList"></div>
+  </section>
+
+  <section>
     <h2>Resultado</h2>
     <dl class="stats">
       <dt>Volume aplicado</dt><dd id="sApplied">—</dd>
@@ -304,6 +328,7 @@
     <canvas id="catchHL"></canvas>
     <canvas id="flow"></canvas>
     <canvas id="drops"></canvas>
+    <svg id="toolsSvg" preserveAspectRatio="none"></svg>
   </div>
   <div id="tip"></div>
   <div id="zoombtns">
@@ -321,6 +346,11 @@
     <div class="lg hidden" id="forceLeg"><span class="sw" style="background:linear-gradient(90deg,#ffe14d,#ff8a1f,#d7191c)"></span>Força da água (risco de erosão)</div>
     <div class="lg hidden" id="dropsLeg"><span class="sw" style="background:linear-gradient(90deg,#7cc8ff,#ffffff)"></span>Gotas (mais claras = mais rápidas)</div>
     <div id="cmpLegend" class="hidden"></div>
+  </div>
+  <div id="profilePanel" class="hidden">
+    <div class="phead"><b>Perfil transversal</b> <span id="profInfo"></span><button class="x" id="profClose" title="Fechar">×</button></div>
+    <canvas id="profCv" width="560" height="200"></canvas>
+    <div class="note" id="profRead">&nbsp;</div>
   </div>
   <div id="overlay">
     <div class="box" id="overlayBox">Carregando…</div>
@@ -356,6 +386,7 @@
     <div class="row">
       <label for="npRes">Resolução da grade de simulação</label>
       <select id="npRes">
+        <option value="0.1">0,10 m/px (detalhe: sulcos e trilhas; áreas até ~2 ha)</option>
         <option value="0.25" selected>0,25 m/px</option>
         <option value="0.5">0,5 m/px</option>
         <option value="1">1 m/px</option>
@@ -379,5 +410,6 @@
 <script src="app.js?v=20261214"></script>
 <script src="extras.js?v=20261214"></script>
 <script src="chuva.js?v=20261214"></script>
+<script src="tools.js?v=20261214b"></script>
 </body>
 </html>

@@ -103,6 +103,7 @@ async function loadLayer(key) {
   for (let i = 0; i < n; i++) z[i] = H.data[i] === 0 ? NaN : enc.zmin + (H.data[i] - 1) * enc.scale;
   // a hierarquia de depressões é sempre montada aqui (mesmo motor do processamento no navegador)
   const p = info.params || {};
+  state.project.params = { min_depth: p.min_depth, min_volume: p.min_volume };
   const r = Hydro.analyseGrid(z, H.w, H.h, state.project.grid.res, { minDepth: p.min_depth, minVolume: p.min_volume });
   return registerLayer(key, r.meta, H.w, H.h, z, r.lab, r.flow, r.thr, r.dest);
 }
@@ -411,7 +412,9 @@ function initNav() {
     main.setPointerCapture(e.pointerId); main.classList.add('drag');
   });
   main.addEventListener('pointerup', (e) => {
-    if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) selectAt(e);
+    if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) {
+      if (typeof toolClick === 'function' && toolClick(e)) { /* ferramenta ativa */ } else selectAt(e);
+    }
     drag = null; main.classList.remove('drag');
   });
   main.addEventListener('pointermove', (e) => {
@@ -723,6 +726,7 @@ async function finishOpen(P, orthoImg) {
   // escala do slider: chuva que enche ~todas as bacias (maior entre as camadas)
   const keys = Object.keys(P.layers);
   await Promise.all(keys.map(loadLayer));
+  if (typeof toolsOnOpen === 'function') await toolsOnOpen();
   state.maxMM = niceCeil(Math.max(...keys.map((k) => mmToFill(state.layers[k]))) * 1.1);
   syncSlider();
   fitView();
@@ -823,6 +827,7 @@ async function runNewProject() {
     state.src = null;
     state.layers = {};
     for (const [k, l] of Object.entries(out.layers)) registerLayer(k, l.meta, l.W, l.H, l.z, l.lab, l.flow, l.thr, l.dest);
+    out.project.params = { min_depth: opt.minDepth, min_volume: opt.minVolume };
     await finishOpen(out.project, out.ortho);
     console.log(`projeto processado em ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     $('newProj').classList.add('hidden');
