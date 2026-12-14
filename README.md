@@ -56,7 +56,7 @@ Sem servidor, abra `app/index.html` direto e use **Abrir pasta…** para escolhe
    alcançam a borda da área extravasam para fora. Micro-depressões abaixo de `min-depth`/`min-volume`
    são absorvidas (a água passa por elas).
 2. Cada célula escoa pela maior declividade até um fundo de poça: isso dá a **área de contribuição** de
-   cada poça. O transbordamento de uma poça cheia segue morro abaixo a partir da sela até a próxima poça.
+   cada poça (D8, usado nos volumes). O transbordamento de uma poça cheia segue morro abaixo a partir da sela até a próxima poça.
 3. Para uma chuva (mm × C), cada poça recebe a água da sua área; cheia, o excedente vai para a vizinha
    (se ela ainda tem espaço) ou, quando as duas estão cheias, as duas se unem e passam a subir juntas.
    Assim, poços internos enchem separadamente e só depois formam um lago único.
@@ -66,6 +66,17 @@ O pré-processamento em Python continua gerando a grade e o ortomosaico; a hiera
 a partir do `heightmap` (os `labels_*.png` antigos são ignorados).
 
 ### Caminhos da água
+
+As linhas usam **fluxo em múltiplas direções** (MFD, Freeman 1991, expoente 1,1): cada célula divide a
+água entre todas as vizinhas mais baixas, na proporção da declividade. Em encostas e cristas a água se
+espalha e é recolhida pelos sulcos (carreadores, trilhas de roda), que o D8 (uma única vizinha) ignorava:
+num carreador real com sulcos de 10–20 cm numa encosta de 42%, o D8 traçava uma linha reta pelo capim a
+até 5 m do carreador; com o MFD a linha segue o carreador. As linhas seguem a vizinha mais baixa com maior
+área drenada; o mapa de força da água usa a área drenada do MFD.
+
+Precisão: o app só enxerga o relevo do MDT. Sulcos que não aparecem no modelo (poucos centímetros, ou
+alisados na geração do MDT) não guiam a água, e o efeito de compactação/rugosidade do solo exposto não
+entra no traçado das linhas.
 
 - **linhas azuis** — rede de escoamento até as poças (área drenada acima do limiar "Detalhe da rede"),
   continuando dentro da poça até a lâmina d'água atual; as setas indicam o sentido;

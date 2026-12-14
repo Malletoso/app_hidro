@@ -196,28 +196,6 @@ const Hydro = (() => {
     return { filled, parent, orderList, count: cnt };
   }
 
-  /* Direção de escoamento: vizinho de maior declividade com cota preenchida estritamente menor;
-     em áreas planas (inclusive depressões preenchidas) segue a árvore de inundação. Sempre acíclico. */
-  function receivers(filled, parent, valid, W, H) {
-    const n = W * H, rec = new Int32Array(n);
-    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
-      const i = r * W + c;
-      if (!valid[i]) { rec[i] = -1; continue; }
-      const fi = filled[i];
-      let best = 0, bj = -1;
-      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-        if (!dr && !dc) continue;
-        const rr = r + dr, cc = c + dc;
-        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
-        const j = rr * W + cc;
-        if (!valid[j]) continue;
-        const s = (fi - filled[j]) / (dr && dc ? Math.SQRT2 : 1);
-        if (s > best) { best = s; bj = j; }
-      }
-      rec[i] = bj >= 0 ? bj : parent[i];
-    }
-    return rec;
-  }
 
   /* ======================================================================
      HIERARQUIA DE DEPRESSÕES (fill-spill-merge)
@@ -495,17 +473,64 @@ const Hydro = (() => {
     };
   }
 
-  /* rede de escoamento para desenho: descida mais íngreme na superfície preenchida (planos seguem a
-     árvore do Priority-Flood) e área acumulada a montante; a água para ao entrar numa poça. */
+  /* rede de escoamento para desenho e área drenada.
+     Área drenada por fluxo em múltiplas direções (MFD, Freeman 1991, expoente 1,1): cada célula divide a água
+     entre todas as vizinhas mais baixas, na proporção da declividade. Em cristas e encostas a água se espalha e
+     é recolhida pelos sulcos (carreadores, trilhas de roda), o que o D8 (uma única vizinha) não captura.
+     Em planos da superfície preenchida segue a árvore do Priority-Flood. A água para ao entrar numa poça.
+     As linhas seguem, a cada passo, a vizinha mais baixa com maior área drenada (o "canal"). */
+  const MFD_P = 1.1;
   function flowNet(z, lab, W, H, res) {
     const n = W * H, A = res * res, valid = new Uint8Array(n);
     for (let i = 0; i < n; i++) if (z[i] === z[i]) valid[i] = 1;
     const { filled, parent, orderList, count } = priorityFlood(z, valid, W, H);
-    const rec = receivers(filled, parent, valid, W, H);
     const acc = new Float32Array(n);
     for (let i = 0; i < n; i++) if (valid[i]) acc[i] = A;
-    for (let k = count - 1; k >= 0; k--) { const i = orderList[k], r = rec[i]; if (r >= 0 && !lab[i]) acc[r] += acc[i]; }
-    return { rec, acc };
+    const nb = new Int32Array(8), wt = new Float64Array(8);
+    // ordem inversa do Priority-Flood = cota preenchida não crescente; o pai (mesma cota) vem depois
+    for (let k = count - 1; k >= 0; k--) {
+      const i = orderList[k];
+      if (lab[i]) continue;
+      const r = (i / W) | 0, c = i - r * W, fi = filled[i];
+      let m = 0, tot = 0;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+        const j = rr * W + cc;
+        if (!valid[j]) continue;
+        const diag = dr && dc;
+        const s = (fi - filled[j]) / ((diag ? Math.SQRT2 : 1) * res);
+        if (s <= 0) continue;
+        const w = Math.pow(s, MFD_P) * (diag ? 0.354 : 0.5);   // comprimento de contorno
+        nb[m] = j; wt[m++] = w; tot += w;
+      }
+      if (m === 0) { const p = parent[i]; if (p >= 0) acc[p] += acc[i]; continue; }
+      const a = acc[i] / tot;
+      for (let q = 0; q < m; q++) acc[nb[q]] += a * wt[q];
+    }
+    // receptor de desenho: vizinha estritamente mais baixa com maior área drenada; sem ela, o pai (acíclico)
+    const rec = new Int32Array(n).fill(-1);
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      if (!valid[i]) continue;
+      const fi = filled[i];
+      let bj = -1, ba = -1;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || cc < 0 || rr >= H || cc >= W) continue;
+        const j = rr * W + cc;
+        if (valid[j] && filled[j] < fi && acc[j] > ba) { ba = acc[j]; bj = j; }
+      }
+      rec[i] = bj >= 0 ? bj : parent[i];
+    }
+    // área acumulada ao longo dos próprios caminhos (árvore): concentra a água nas linhas, que ficam limpas
+    // (sem feixes paralelos) e seguem os sulcos indicados pelo MFD
+    const accTree = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (valid[i]) accTree[i] = A;
+    for (let k = count - 1; k >= 0; k--) { const i = orderList[k], r = rec[i]; if (r >= 0 && !lab[i]) accTree[r] += accTree[i]; }
+    return { rec, acc: accTree, accMFD: acc };
   }
 
   /* ======================================================================

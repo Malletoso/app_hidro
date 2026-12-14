@@ -201,7 +201,7 @@ function dropsFrame(now) {
 /* ====================================================================== força da água (SPI) */
 function forceField(lyr) {
   if (lyr.force) return lyr.force;
-  const { W, H, z } = lyr, n = W * H, A = lyr.meta.cell_area_m2, res = Math.sqrt(A), acc = lyr.flow.acc;
+  const { W, H, z } = lyr, n = W * H, A = lyr.meta.cell_area_m2, res = Math.sqrt(A), acc = lyr.flow.accMFD || lyr.flow.acc;
   const spi = new Float32Array(n);
   const at = (r, c, d) => { if (r < 0 || c < 0 || r >= H || c >= W) return d; const v = z[r * W + c]; return v === v ? v : d; };
   const vals = [];
