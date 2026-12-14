@@ -83,7 +83,9 @@
   input[type=text] { padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
   body.dropping::after { content: "Solte os arquivos .tif"; position: fixed; inset: 10px; border: 3px dashed var(--accent); border-radius: 14px;
     background: rgba(31,111,209,.12); display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 600; color: var(--accent); z-index: 20; pointer-events: none; }
-  #water, #cmpCv { image-rendering: pixelated; }
+  #water, #cmpCv, #forceCv { image-rendering: pixelated; }
+  .clock { font-variant-numeric: tabular-nums; font-size: 12px; margin-top: 8px; color: var(--ink); min-height: 16px; }
+  .clock b { font-size: 15px; }
   details { margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
   details summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--accent); }
   .eq { font-size: 12px; margin: 6px 0; color: var(--ink); }
@@ -137,9 +139,22 @@
       <label for="maxInput">Máximo do slider</label>
       <input type="number" id="maxInput" min="0" step="any">
     </div>
-    <div class="row">
+    <div class="row"><label>Perdas (o que não escoa)</label></div>
+    <div class="seg" id="lossSeg">
+      <button data-loss="C" class="on" title="Fração fixa da chuva vira escoamento">Coeficiente C</button>
+      <button data-loss="horton" title="Infiltração pelo tipo de solo (Horton)">Infiltração do solo</button>
+    </div>
+    <div class="row" id="cRow">
       <label for="cInput" title="Fração da chuva que vira escoamento (1 = solo impermeável)">Coef. de escoamento C</label>
       <input type="number" id="cInput" min="0" max="1" step="0.05" value="1">
+    </div>
+    <div id="hortonBox" class="hidden">
+      <div class="row"><label for="soilSel">Tipo de solo</label><select id="soilSel" style="width:170px"></select></div>
+      <div class="row"><label for="compSel">Compactação</label><select id="compSel" style="width:170px"></select></div>
+      <div class="row"><label for="vegSel">Vegetação</label><select id="vegSel" style="width:170px"></select></div>
+      <div class="row"><label for="fcInput" title="Taxa de infiltração com o solo já saturado; no começo o solo seco absorve 3× mais">Infiltração final fc (mm/h)</label>
+        <input type="number" id="fcInput" min="0" step="0.5"></div>
+      <div class="note" id="hortonInfo"></div>
     </div>
     <details id="idfBox">
       <summary>Chuva de projeto (curva IDF)</summary>
@@ -165,15 +180,35 @@
     </details>
   </section>
 
+  <section>
+    <h2>Chuva no tempo</h2>
+    <div class="row"><label for="rainI">Intensidade (mm/h)</label><input type="number" id="rainI" min="1" step="1" value="35"></div>
+    <div class="row"><label for="rainD">Duração (min)</label><input type="number" id="rainD" min="1" step="5" value="60"></div>
+    <div class="row"><label for="rainSpeed">Velocidade</label>
+      <select id="rainSpeed">
+        <option value="30">30× (30 s por segundo)</option>
+        <option value="60" selected>60× (1 min por segundo)</option>
+        <option value="180">180× (3 min por segundo)</option>
+        <option value="600">600× (10 min por segundo)</option>
+      </select></div>
+    <div class="btns2">
+      <button class="btn small" id="rainPlay">▶ Iniciar chuva</button>
+      <button class="btn ghost small" id="rainReset">Recomeçar</button>
+    </div>
+    <div class="clock" id="rainClock"></div>
+    <div class="row" style="margin-top:8px"><label for="dropsChk" title="Gotas animadas que escorrem pelo terreno: mais rápidas onde a água corre com mais força">Mostrar gotas escorrendo</label><input type="checkbox" id="dropsChk"></div>
+    <div class="row"><label for="forceChk" title="Força da água = área drenada × declividade (índice de potência do escoamento): onde há mais risco de erosão">Força da água (risco de erosão)</label><input type="checkbox" id="forceChk"></div>
+  </section>
+
   <section id="cmpSec" class="hidden">
     <h2>Comparação (antes / depois)</h2>
     <div class="note" style="margin:0 0 6px">Atual: <b id="cmpCur"></b></div>
     <div class="row"><label for="cmpSel">Comparar com</label><select id="cmpSel" style="width:170px"></select></div>
     <div class="row"><label for="cmpMode">Mostrar no mapa</label>
       <select id="cmpMode" style="width:170px">
+        <option value="none">Nada (só a tabela)</option>
         <option value="lamina">Diferença de lâmina</option>
         <option value="dz">Diferença de cota (Δz)</option>
-        <option value="none">Nada (só a tabela)</option>
       </select></div>
     <table class="top cmp" id="cmpTable"></table>
     <div class="note" id="cmpNote"></div>
@@ -265,8 +300,10 @@
     <canvas id="bg"></canvas>
     <canvas id="water"></canvas>
     <canvas id="cmpCv"></canvas>
+    <canvas id="forceCv"></canvas>
     <canvas id="catchHL"></canvas>
     <canvas id="flow"></canvas>
+    <canvas id="drops"></canvas>
   </div>
   <div id="tip"></div>
   <div id="zoombtns">
@@ -281,6 +318,8 @@
     <div class="lg"><span class="sw" style="background:#8be3ff"></span>Caminho da água <b style="color:#2a8fc0">➤</b> sentido</div>
     <div class="lg"><span class="sw" style="background:#ff9a3c"></span>Transbordamento (poça cheia) <b style="color:#e07b1f">➤</b></div>
     <div class="lg"><span class="sw" style="background:#ffd614"></span>Área que escoa para a poça selecionada</div>
+    <div class="lg hidden" id="forceLeg"><span class="sw" style="background:linear-gradient(90deg,#ffe14d,#ff8a1f,#d7191c)"></span>Força da água (risco de erosão)</div>
+    <div class="lg hidden" id="dropsLeg"><span class="sw" style="background:linear-gradient(90deg,#7cc8ff,#ffffff)"></span>Gotas (mais claras = mais rápidas)</div>
     <div id="cmpLegend" class="hidden"></div>
   </div>
   <div id="overlay">
@@ -339,5 +378,6 @@
 <script src="hydro.js"></script>
 <script src="app.js"></script>
 <script src="extras.js"></script>
+<script src="chuva.js"></script>
 </body>
 </html>

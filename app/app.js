@@ -138,8 +138,18 @@ function areaFromLevel(curve, zl) {
   return A[lo] + t * (A[hi] - A[lo]);
 }
 
-function simulate(lyr, mm, C) {
-  const depth = (mm / 1000) * C;
+/* lâmina que escoa (mm) para uma chuva de mm: coeficiente C ou infiltração (chuva.js) */
+function runoffMM(mm) { return typeof lossRunoff === 'function' ? lossRunoff(mm) : mm * state.C; }
+/* inverso numérico (a função é crescente) */
+function rainForRunoff(r) {
+  if (r <= 0) return 0;
+  let hi = 1; while (runoffMM(hi) < r && hi < 1e7) hi *= 2;
+  let lo = 0; for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (runoffMM(m) < r) lo = m; else hi = m; }
+  return hi;
+}
+
+function simulate(lyr, mm) {
+  const depth = runoffMM(mm) / 1000;
   const r = Hydro.simulate(lyr.meta, depth);
   r.mm = mm;
   r.applied = depth * lyr.meta.valid_area_m2;
@@ -161,11 +171,11 @@ function visibleNode(lyr, r, id) {
   return id;
 }
 
-function mmToFill(lyr, C) {
+function mmToFill(lyr) {
   const cap = lyr.meta.total_capacity_m3;
-  if (cap <= 0) return 10;
+  if (cap <= 0 || runoffMM(1e5) <= 0) return 100;
   let hi = 1;
-  const st = (mm) => Hydro.simulate(lyr.meta, (mm / 1000) * C).totStored;
+  const st = (mm) => Hydro.simulate(lyr.meta, runoffMM(mm) / 1000).totStored;
   while (st(hi) < 0.995 * cap && hi < 1e7) hi *= 2;
   let lo = 0;
   for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (st(m) < 0.995 * cap) lo = m; else hi = m; }
@@ -274,15 +284,15 @@ function hillshade(lyr) {
 /* ---------------------------------------------------------------- UI */
 function currentLoadValue() {
   const lyr = state.layers[state.active];
-  return state.unit === 'mm' ? state.mm : (state.mm / 1000) * state.C * lyr.meta.valid_area_m2;
+  return state.unit === 'mm' ? state.mm : (runoffMM(state.mm) / 1000) * lyr.meta.valid_area_m2;
 }
 function sliderMax() {
   const lyr = state.layers[state.active];
-  return state.unit === 'mm' ? state.maxMM : (state.maxMM / 1000) * state.C * lyr.meta.valid_area_m2;
+  return state.unit === 'mm' ? state.maxMM : (runoffMM(state.maxMM) / 1000) * lyr.meta.valid_area_m2;
 }
 function setFromLoadValue(v) {
   const lyr = state.layers[state.active];
-  state.mm = state.unit === 'mm' ? v : (v / Math.max(1e-12, state.C * lyr.meta.valid_area_m2)) * 1000;
+  state.mm = state.unit === 'mm' ? v : rainForRunoff((v / lyr.meta.valid_area_m2) * 1000);
 }
 function syncSlider() {
   const t = Math.sqrt(Math.min(1, state.mm / state.maxMM)); // escala quadrática: mais resolução em chuvas pequenas
@@ -293,7 +303,7 @@ function syncSlider() {
 function update() {
   const lyr = state.layers[state.active];
   if (!lyr) return;
-  state.result = simulate(lyr, state.mm, state.C);
+  state.result = simulate(lyr, state.mm);
   paint();
   buildFlowDynamic(lyr);
   drawFlow();
@@ -302,8 +312,8 @@ function update() {
   $('loadVal').textContent = state.unit === 'mm' ? fmt(v, v < 10 ? 1 : 0) : fmt(v, 0);
   $('loadUnit').textContent = state.unit === 'mm' ? 'mm' : 'm³';
   $('loadEquiv').textContent = state.unit === 'mm'
-    ? `≈ ${fmt(r.applied, 0)} m³ escoando sobre ${fmtArea(lyr.meta.valid_area_m2)}${state.C < 1 ? ` (C = ${state.C})` : ''}`
-    : `≈ ${fmt(state.mm, 1)} mm de chuva equivalente${state.C < 1 ? ` (C = ${state.C})` : ''}`;
+    ? `≈ ${fmt(r.applied, 0)} m³ escoando sobre ${fmtArea(lyr.meta.valid_area_m2)}${lossNote()}`
+    : `≈ ${fmt(state.mm, 1)} mm de chuva equivalente${lossNote()}`;
   if (document.activeElement !== $('loadInput')) $('loadInput').value = +v.toPrecision(5);
   $('sApplied').textContent = fmtVol(r.applied);
   $('sStored').textContent = fmtVol(r.totStored);
@@ -314,6 +324,7 @@ function update() {
   $('capBar').style.width = (cap > 0 ? (100 * r.totStored) / cap : 0) + '%';
   renderTop(lyr, r);
   if (typeof extrasAfterUpdate === 'function') extrasAfterUpdate();
+  if (typeof chuvaAfterUpdate === 'function') chuvaAfterUpdate();
 }
 
 function renderTop(lyr, r) {
@@ -349,6 +360,7 @@ async function setLayer(key) {
     stage.style.width = lyr.W + 'px';
     stage.style.height = lyr.H + 'px';
     drawBackground();
+    if (typeof drawForce === 'function') drawForce();
     update();
     $('overlay').classList.add('hidden');
   } catch (e) {
@@ -444,6 +456,7 @@ function showTip(e) {
     html += cellId ? ' · seco' : '';
     html += `<br>A água daqui escoa para ${dest ? '<b>poça #' + visibleNode(lyr, R, dest) + '</b>' : '<b>fora da área</b>'}`;
     html += `<br>Área drenando por este ponto: ${fmtArea(lyr.flow.acc[i])}`;
+    if (typeof tipExtra === 'function') html += tipExtra(i, lyr);
   }
   tip.innerHTML = html;
   tip.style.display = 'block';
@@ -710,7 +723,7 @@ async function finishOpen(P, orthoImg) {
   // escala do slider: chuva que enche ~todas as bacias (maior entre as camadas)
   const keys = Object.keys(P.layers);
   await Promise.all(keys.map(loadLayer));
-  state.maxMM = niceCeil(Math.max(...keys.map((k) => mmToFill(state.layers[k], 1))) * 1.1);
+  state.maxMM = niceCeil(Math.max(...keys.map((k) => mmToFill(state.layers[k]))) * 1.1);
   syncSlider();
   fitView();
   update();
@@ -734,7 +747,7 @@ function initControls() {
   $('maxInput').onchange = (e) => {
     const v = parseFloat(e.target.value); if (!(v > 0)) return;
     const lyr = state.layers[state.active];
-    state.maxMM = state.unit === 'mm' ? v : (v / (state.C * lyr.meta.valid_area_m2)) * 1000;
+    state.maxMM = state.unit === 'mm' ? v : rainForRunoff((v / lyr.meta.valid_area_m2) * 1000);
     if (state.mm > state.maxMM) state.mm = state.maxMM;
     syncSlider(); update();
   };

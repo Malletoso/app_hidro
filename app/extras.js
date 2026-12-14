@@ -81,6 +81,7 @@ function initIdf() {
   $('idfApply').onclick = () => {
     const P = calcIdf(); if (!P) return;
     state.mm = P;
+    if (typeof rainSetEvent === 'function') rainSetEvent(idfIntensity(idf, idf.T, idf.t), idf.t);
     if (state.mm > state.maxMM) state.maxMM = niceCeil(state.mm * 1.2);
     state.event = `TR ${idf.T} anos, ${fmt(idf.t)} min`;
     syncSlider(); update();
@@ -89,7 +90,7 @@ function initIdf() {
 }
 
 /* ====================================================================== comparação (antes/depois) */
-const cmp = { key: '', mode: 'lamina' };
+const cmp = { key: '', mode: 'none' };
 
 function depthField(lyr, r) {
   const n = lyr.W * lyr.H, d = new Float32Array(n), { z, lab, thr } = lyr;
@@ -116,7 +117,7 @@ function updateCompare() {
   const cv = $('cmpCv'), lyr = state.layers[state.active], other = state.layers[cmp.key];
   const legend = $('cmpLegend');
   if (!lyr || !other || other.W !== lyr.W || other.H !== lyr.H) { cv.width = 1; cv.height = 1; legend.classList.add('hidden'); $('cmpTable').innerHTML = ''; return; }
-  const rA = state.result, rB = simulate(other, state.mm, state.C);
+  const rA = state.result, rB = simulate(other, state.mm);
   const dA = depthField(lyr, rA), dB = depthField(other, rB), A = lyr.meta.cell_area_m2;
   let wA = 0, wB = 0, mA = 0, mB = 0, onlyA = 0, onlyB = 0;
   for (let i = 0; i < dA.length; i++) {
@@ -277,7 +278,7 @@ function exportCsv() {
       vis.has(b.id) ? 'sim' : 'nao', n(r.stored[b.id]), has ? n(zl) : '', has ? n(zl - b.min_z) : '',
       has ? n(areaFromLevel(b.curve, zl), 1) : '', n(r.overflow[b.id])].join(';'));
   }
-  const meta = `# ${state.project.name} | ${state.project.layers[state.active].label} | chuva ${n(state.mm, 1)} mm, C = ${state.C}` +
+  const meta = `# ${state.project.name} | ${state.project.layers[state.active].label} | chuva ${n(state.mm, 1)} mm, escoou ${n(runoffMM(state.mm), 1)} mm${lossNote()}` +
     `${state.event ? ' | ' + state.event : ''} | ${state.project.grid.crs}`;
   saveBlob(new Blob(['﻿' + meta + '\n' + lines.join('\n')], { type: 'text/csv' }),
     `${slug(state.project.name)}_pocas_${state.active}_${tagChuva()}.csv`);
@@ -288,10 +289,10 @@ function composeFrame(ctx, Wf, Hf, caption) {
   const lyr = state.layers[state.active];
   ctx.fillStyle = '#2a2f36'; ctx.fillRect(0, 0, Wf, Hf);
   ctx.imageSmoothingEnabled = true;
-  for (const id of ['bg', 'water', 'cmpCv', 'catchHL', 'flow']) {
+  for (const id of ['bg', 'water', 'cmpCv', 'forceCv', 'catchHL', 'flow', 'drops']) {
     const c = $(id);
     if (c.width <= 1) continue;
-    ctx.imageSmoothingEnabled = id === 'bg' || id === 'flow';
+    ctx.imageSmoothingEnabled = id === 'bg' || id === 'flow' || id === 'drops';
     ctx.drawImage(c, 0, 0, Wf, Hf);
   }
   if (!caption) return;

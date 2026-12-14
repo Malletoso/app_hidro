@@ -9,6 +9,7 @@ app/
   index.html, app.js     app web (Canvas2D, sem dependências)
   hydro.js               motor: hierarquia de depressões, escoamento, simulação
   extras.js              chuva IDF, comparação antes/depois, exportações e animação
+  chuva.js               infiltração (Horton), chuva no tempo, gotas animadas, força da água
   tiff.js                leitor de GeoTIFF
   data/<projeto>/        saída do pré-processamento (data/demo = exemplo sintético)
 ```
@@ -94,5 +95,18 @@ georreferenciamento aparecem como Δz falso).
 - **Imagem PNG** — o mapa como está, com legenda da chuva.
 - **GIF / vídeo** — anima a chuva de 0 até o valor atual (WebM via WebCodecs; MP4 quando o navegador grava).
 
+### Infiltração e chuva no tempo
+
+Em *Carga hídrica → Perdas* escolha **Infiltração do solo** no lugar do coeficiente C: tipo de solo,
+compactação e vegetação definem a infiltração final `fc` (Horton, `f(t) = fc + (f0 − fc)·e^(−kt)`, com
+`f0 = 3·fc` e `k = 2 h⁻¹`: o solo seco absorve 3× mais no começo). A vegetação também retém os primeiros
+milímetros. Os valores são ordens de grandeza típicas; se tiver ensaio de infiltração, digite o `fc` medido.
+
+Em *Chuva no tempo* informe intensidade (mm/h) e duração e clique **Iniciar chuva**: o relógio avança
+(30× a 600×) e as poças enchem conforme o que escoa a cada instante. **Gotas escorrendo** anima a chuva
+pelo terreno (mais claras = mais rápidas), e **Força da água** pinta o índice de potência do escoamento
+(área drenada × declividade), que aponta onde a água corre com mais força e há mais risco de erosão.
+O balão do mouse mostra a vazão estimada no ponto (escoamento do fim da chuva × área drenada, sem
+amortecimento).
 Limitações: sem tempo, infiltração variável nem dinâmica de escoamento (V2: simulação de águas rasas);
 no MDS, copas de árvore viram superfícies sólidas (podem criar "poças" falsas sobre a vegetação).
