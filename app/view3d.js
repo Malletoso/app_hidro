@@ -325,6 +325,7 @@ function v3Controls(cv) {
       c.dist = Math.max(1, drag.dist0 * (drag.d0 / Math.max(1, d)));
       const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2; pan(mx - drag.mx, my - drag.my); drag.mx = mx; drag.my = my;
     } else if (drag.mode === 'rot') {
+      v3.ptrActive = true;
       c.yaw -= (e.clientX - drag.x) * 0.006;
       c.pitch = Math.max(0.05, Math.min(1.56, c.pitch + (e.clientY - drag.y) * 0.005));
       drag.x = e.clientX; drag.y = e.clientY;
@@ -367,5 +368,34 @@ function v3Controls(cv) {
   $('v3Shade').onchange = (e) => { v3.shade = e.target.checked; v3Draw(); };
   v3.lines = $('v3Lines').checked;
   window.addEventListener('resize', v3Draw);
+  // botões e teclado: giram mesmo sem arrastar (touchpads, navegadores com eventos diferentes)
+  const act = (a, k = 1) => {
+    const c = v3.cam;
+    if (a === 'left') c.yaw += 0.12 * k; else if (a === 'right') c.yaw -= 0.12 * k;
+    else if (a === 'tiltUp') c.pitch = Math.min(1.56, c.pitch + 0.08 * k); else if (a === 'tiltDown') c.pitch = Math.max(0.05, c.pitch - 0.08 * k);
+    else if (a === 'in') c.dist = Math.max(1, c.dist / 1.25); else if (a === 'out') c.dist = Math.min(v3.mesh.size * 4, c.dist * 1.25);
+    v3Draw();
+  };
+  for (const b of document.querySelectorAll('#v3pad button')) {
+    let t = null;
+    const stop = () => { clearInterval(t); t = null; };
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); act(b.dataset.a); stop(); t = setInterval(() => act(b.dataset.a, 0.5), 60); });
+    b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
+  }
+  window.addEventListener('keydown', (e) => {
+    if (!v3.open || (e.target.matches && e.target.matches('input, select, textarea'))) return;
+    const m = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'tiltUp', ArrowDown: 'tiltDown', '+': 'in', '=': 'in', '-': 'out' }[e.key];
+    if (m) { e.preventDefault(); act(m); }
+  });
+  // reserva com eventos de mouse, caso os eventos de ponteiro não cheguem ao canvas
+  let md = null;
+  $('v3cv').addEventListener('mousedown', (e) => { md = { x: e.clientX, y: e.clientY, pan: e.button !== 0 || e.shiftKey, moved: false }; });
+  window.addEventListener('mousemove', (e) => {
+    if (!md || !v3.open || v3.ptrActive) return;
+    const dx = e.clientX - md.x, dy = e.clientY - md.y; md.x = e.clientX; md.y = e.clientY;
+    if (md.pan) return;
+    v3.cam.yaw -= dx * 0.006; v3.cam.pitch = Math.max(0.05, Math.min(1.56, v3.cam.pitch + dy * 0.005)); v3Draw();
+  });
+  window.addEventListener('mouseup', () => { md = null; });
   window.addEventListener('keydown', (e) => { if (v3.open && e.key === 'Escape' && !e.target.matches('input, select, textarea')) v3Close(); });
 })();
