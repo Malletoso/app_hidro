@@ -88,6 +88,13 @@ entra no traçado das linhas. Para esses casos use as ferramentas abaixo.
   sempre descendo da ponta mais alta para a mais baixa ("stream burning"), e toda a análise — poças, linhas,
   áreas de contribuição — é refeita. As linhas ficam salvas no navegador para aquele projeto e podem ser
   removidas a qualquer momento; o perfil mostra o terreno original tracejado.
+- **Vista 3D** (botão "3D" no canto do mapa): o terreno da superfície ativa (MDT ou MDS) em 3D, com o mesmo
+  mapa da vista 2D por cima (ortomosaico ou relevo, linhas de escoamento, força da água, área de
+  contribuição) e as poças como superfícies d'água no nível calculado, coloridas pela profundidade. A água
+  acompanha o slider e a chuva no tempo. Arrastar gira, botão direito ou Shift desloca, roda aproxima,
+  duplo clique centraliza; exagero vertical de 1× a 6× para realçar sulcos; "Salvar imagem" exporta PNG.
+  É uma superfície tirada da grade (uma cota por ponto), não a malha texturizada do WebODM: paredes
+  verticais ficam levemente inclinadas. Precisa de WebGL2 (navegadores atuais).
 - **Grade de 0,10 m** no "Novo projeto": mais detalhe para sulcos e trilhas de roda (recomendado para áreas
   até ~2 ha; leva alguns segundos a mais por camada).
 
