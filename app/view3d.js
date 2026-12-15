@@ -309,7 +309,9 @@ function v3Controls(cv) {
     c.tx -= (dx * rx - dy * fx) * k; c.tz -= (dx * rz - dy * fz) * k;
   };
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'dblclick']) $('view3d').addEventListener(ev, (e) => e.stopPropagation());
   cv.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
     cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
     drag = { x: e.clientX, y: e.clientY, mode: e.button === 2 || e.shiftKey || e.button === 1 ? 'pan' : 'rot', d0: 0 };
     if (pts.size === 2) { const [a, b] = [...pts.values()]; drag = { mode: 'pinch', d0: Math.hypot(a[0] - b[0], a[1] - b[1]), dist0: v3.cam.dist, mx: (a[0] + b[0]) / 2, my: (a[1] + b[1]) / 2 }; }

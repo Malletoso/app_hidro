@@ -401,13 +401,15 @@ function zoomToBasin(lyr, b) {
 function initNav() {
   const main = $('main');
   let drag = null;
+  const over3d = (e) => e.target.closest && e.target.closest('#view3d, #btn3d, #profilePanel');
   main.addEventListener('wheel', (e) => {
+    if (over3d(e)) return;
     e.preventDefault();
     const r = main.getBoundingClientRect();
     zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
   main.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('#zoombtns, #legend, #overlay')) return;
+    if (e.target.closest('#zoombtns, #legend, #overlay') || over3d(e)) return;
     drag = { x: e.clientX, y: e.clientY, vx: state.view.x, vy: state.view.y };
     main.setPointerCapture(e.pointerId); main.classList.add('drag');
   });
@@ -418,6 +420,7 @@ function initNav() {
     drag = null; main.classList.remove('drag');
   });
   main.addEventListener('pointermove', (e) => {
+    if (over3d(e) && !drag) { $('tip').style.display = 'none'; return; }
     if (drag) {
       state.view.x = drag.vx + e.clientX - drag.x;
       state.view.y = drag.vy + e.clientY - drag.y;
